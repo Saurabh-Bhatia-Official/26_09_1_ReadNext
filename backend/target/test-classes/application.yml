@@ -1,0 +1,15 @@
+server:
+  port: 0
+spring:
+  datasource:
+    url: jdbc:h2:mem:readnext_test;DB_CLOSE_DELAY=-1;MODE=PostgreSQL
+    username: sa
+    password:
+    driver-class-name: org.h2.Driver
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+readnext:
+  security:
+    jwt-secret: readnext-test-secret-key-at-least-32-bytes-long-12345
+    jwt-expiration-seconds: 3600

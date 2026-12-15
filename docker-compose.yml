@@ -1,0 +1,36 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: readnext-postgres
+    environment:
+      POSTGRES_DB: readnext
+      POSTGRES_USER: ${POSTGRES_USER:-readnext}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-readnext_dev_password}
+    ports:
+      - "5432:5432"
+    volumes:
+      - readnext_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-readnext} -d readnext"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  backend:
+    build: ./backend
+    container_name: readnext-backend
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      SPRING_PROFILES_ACTIVE: postgres
+      DATABASE_URL: jdbc:postgresql://postgres:5432/readnext
+      DATABASE_USER: ${POSTGRES_USER:-readnext}
+      DATABASE_PASSWORD: ${POSTGRES_PASSWORD:-readnext_dev_password}
+      READNEXT_TOKEN_SECRET: ${READNEXT_TOKEN_SECRET:-change-this-to-a-secure-random-32-byte-secret-key}
+      READNEXT_CORS_ORIGINS: ${READNEXT_CORS_ORIGINS:-http://localhost:8085}
+    ports:
+      - "8086:8086"
+
+volumes:
+  readnext_pgdata:

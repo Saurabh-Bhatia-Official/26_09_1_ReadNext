@@ -1,0 +1,297 @@
+package com.readnext.service.impl;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.readnext.dto.LibraryDtos;
+import com.readnext.dto.SyncDtos;
+import com.readnext.entity.*;
+import com.readnext.mapper.EntityMapper;
+import com.readnext.repository.*;
+import com.readnext.service.SyncService;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.Instant;
+import java.util.*;
+
+@Service
+public class SyncServiceImpl implements SyncService {
+    private final FolderRepository folderRepository;
+    private final DocumentRepository documentRepository;
+    private final TagRepository tagRepository;
+    private final DocumentTagRepository documentTagRepository;
+    private final BookmarkRepository bookmarkRepository;
+    private final AnnotationRepository annotationRepository;
+    private final ObjectMapper objectMapper;
+
+    public SyncServiceImpl(
+            FolderRepository folderRepository,
+            DocumentRepository documentRepository,
+            TagRepository tagRepository,
+            DocumentTagRepository documentTagRepository,
+            BookmarkRepository bookmarkRepository,
+            AnnotationRepository annotationRepository,
+            ObjectMapper objectMapper
+    ) {
+        this.folderRepository = folderRepository;
+        this.documentRepository = documentRepository;
+        this.tagRepository = tagRepository;
+        this.documentTagRepository = documentTagRepository;
+        this.bookmarkRepository = bookmarkRepository;
+        this.annotationRepository = annotationRepository;
+        this.objectMapper = objectMapper;
+    }
+
+    @Override
+    @Transactional
+    public SyncDtos.SyncPushResponse pushChanges(String userId, SyncDtos.SyncPushRequest request) {
+        long now = Instant.now().toEpochMilli();
+        List<SyncDtos.SyncChangeItem> changes = request.changes() != null ? request.changes() : List.of();
+        List<SyncDtos.SyncConflict> conflicts = new ArrayList<>();
+        List<String> appliedIds = new ArrayList<>();
+
+        for (SyncDtos.SyncChangeItem item : changes) {
+            boolean applied = switch (item.entityType().toLowerCase()) {
+                case "folder" -> applyFolder(userId, item, now, conflicts);
+                case "document" -> applyDocument(userId, item, now, conflicts);
+                case "tag" -> applyTag(userId, item, now, conflicts);
+                case "bookmark" -> applyBookmark(userId, item, now, conflicts);
+                case "annotation" -> applyAnnotation(userId, item, now, conflicts);
+                default -> false;
+            };
+            if (applied) {
+                appliedIds.add(item.id());
+            }
+        }
+
+        return new SyncDtos.SyncPushResponse(appliedIds.size(), conflicts.size(), now, conflicts, appliedIds);
+    }
+
+    @Override
+    public SyncDtos.SyncPullResponse pullChanges(String userId, long since) {
+        long now = Instant.now().toEpochMilli();
+        List<LibraryDtos.FolderDto> folders = folderRepository.findAllByUserIdAndUpdatedAtGreaterThan(userId, since)
+                .stream().map(EntityMapper::toFolderDto).toList();
+        List<LibraryDtos.DocumentDto> docs = documentRepository.findAllByUserIdAndUpdatedAtGreaterThan(userId, since)
+                .stream()
+                .map(d -> EntityMapper.toDocumentDto(
+                        d,
+                        documentTagRepository.findAllByIdDocumentId(d.getId()).stream()
+                                .map(dt -> dt.getId().getTagId()).toList()
+                ))
+                .toList();
+        List<LibraryDtos.TagDto> tags = tagRepository.findAllByUserIdAndUpdatedAtGreaterThan(userId, since)
+                .stream().map(EntityMapper::toTagDto).toList();
+        List<LibraryDtos.BookmarkDto> bookmarks = bookmarkRepository.findAllByUserIdAndUpdatedAtGreaterThan(userId, since)
+                .stream().map(EntityMapper::toBookmarkDto).toList();
+        List<LibraryDtos.AnnotationDto> annotations = annotationRepository.findAllByUserIdAndUpdatedAtGreaterThan(userId, since)
+                .stream().map(EntityMapper::toAnnotationDto).toList();
+
+        return new SyncDtos.SyncPullResponse(now, folders, docs, tags, bookmarks, annotations);
+    }
+
+    private boolean applyFolder(String userId, SyncDtos.SyncChangeItem item, long now, List<SyncDtos.SyncConflict> conflicts) {
+        Map<String, Object> p = item.payload() != null ? item.payload() : Map.of();
+        String id = str(p.get("id"), item.id());
+        FolderEntity existing = folderRepository.findByIdAndUserId(id, userId).orElse(null);
+
+        if (existing != null && item.baseVersion() > 0 && existing.getVersion() > item.baseVersion()
+                && existing.getUpdatedAt() > item.clientUpdatedAt()) {
+            conflicts.add(conflict("folder", id, item.baseVersion(), existing.getVersion(), EntityMapper.toFolderDto(existing)));
+            return false;
+        }
+
+        FolderEntity entity = existing != null ? existing : new FolderEntity();
+        entity.setId(id);
+        entity.setUserId(userId);
+        entity.setParentId(strNullable(p.get("parentId")));
+        entity.setName(str(p.get("name"), "Untitled Folder"));
+        entity.setColor(lng(p.get("color"), 4280391411L));
+        entity.setCreatedAt(lng(p.get("createdAt"), now));
+        entity.setUpdatedAt(now);
+        entity.setDeletedAt("DELETE".equalsIgnoreCase(item.operation()) ? Long.valueOf(now) : lngNullable(p.get("deletedAt")));
+        entity.setVersion(existing == null ? 1L : existing.getVersion() + 1);
+        folderRepository.save(entity);
+        return true;
+    }
+
+    private boolean applyDocument(String userId, SyncDtos.SyncChangeItem item, long now, List<SyncDtos.SyncConflict> conflicts) {
+        Map<String, Object> p = item.payload() != null ? item.payload() : Map.of();
+        String id = str(p.get("id"), item.id());
+        DocumentEntity existing = documentRepository.findByIdAndUserId(id, userId).orElse(null);
+
+        if (existing != null && item.baseVersion() > 0 && existing.getVersion() > item.baseVersion()
+                && existing.getUpdatedAt() > item.clientUpdatedAt()) {
+            conflicts.add(conflict("document", id, item.baseVersion(), existing.getVersion(), EntityMapper.toDocumentDto(existing, List.of())));
+            return false;
+        }
+
+        DocumentEntity entity = existing != null ? existing : new DocumentEntity();
+        entity.setId(id);
+        entity.setUserId(userId);
+        entity.setFolderId(strNullable(p.get("folderId")));
+        entity.setTitle(str(p.get("title"), "Untitled PDF"));
+        entity.setFileName(str(p.get("fileName"), id + ".pdf"));
+        entity.setStorageKey(str(p.get("storageKey"), id + ".pdf"));
+        entity.setFileSize(lng(p.get("fileSize"), 0L));
+        entity.setPageCount((int) lng(p.get("pageCount"), 1L));
+        entity.setChecksum(strNullable(p.get("checksum")));
+        entity.setFavorite(bool(p.get("favorite")));
+        entity.setPinned(bool(p.get("pinned")));
+        entity.setLastPage((int) Math.max(1L, lng(p.get("lastPage"), 1L)));
+        entity.setReadingProgress(dbl(p.get("readingProgress"), 0.0));
+        entity.setLastOpenedAt(lngNullable(p.get("lastOpenedAt")));
+        entity.setEncrypted(bool(p.get("encrypted")));
+        entity.setHasPassword(bool(p.get("hasPassword")));
+        entity.setPasswordHint(strNullable(p.get("passwordHint")));
+        entity.setPermissionsJson(strNullable(p.get("permissionsJson")));
+        entity.setCloudBackedUp(bool(p.get("cloudBackedUp")));
+        entity.setCloudObjectKey(strNullable(p.get("cloudObjectKey")));
+        entity.setCreatedAt(lng(p.get("createdAt"), now));
+        entity.setUpdatedAt(now);
+        entity.setDeletedAt("DELETE".equalsIgnoreCase(item.operation()) ? Long.valueOf(now) : lngNullable(p.get("deletedAt")));
+        entity.setVersion(existing == null ? 1L : existing.getVersion() + 1);
+        documentRepository.save(entity);
+
+        Object rawTagIds = p.get("tagIds");
+        if (rawTagIds instanceof List<?> list) {
+            documentTagRepository.deleteAllByIdDocumentId(id);
+            for (Object t : list) {
+                if (t != null) {
+                    DocumentTagEntity dt = new DocumentTagEntity();
+                    dt.setId(new DocumentTagEntity.DocumentTagId(id, String.valueOf(t)));
+                    dt.setCreatedAt(now);
+                    documentTagRepository.save(dt);
+                }
+            }
+        }
+        return true;
+    }
+
+    private boolean applyTag(String userId, SyncDtos.SyncChangeItem item, long now, List<SyncDtos.SyncConflict> conflicts) {
+        Map<String, Object> p = item.payload() != null ? item.payload() : Map.of();
+        String id = str(p.get("id"), item.id());
+        TagEntity existing = tagRepository.findByIdAndUserId(id, userId).orElse(null);
+
+        if (existing != null && item.baseVersion() > 0 && existing.getVersion() > item.baseVersion()
+                && existing.getUpdatedAt() > item.clientUpdatedAt()) {
+            conflicts.add(conflict("tag", id, item.baseVersion(), existing.getVersion(), EntityMapper.toTagDto(existing)));
+            return false;
+        }
+
+        TagEntity entity = existing != null ? existing : new TagEntity();
+        entity.setId(id);
+        entity.setUserId(userId);
+        entity.setName(str(p.get("name"), "Tag"));
+        entity.setCategory(str(p.get("category"), "General"));
+        entity.setColor(lng(p.get("color"), 4280391411L));
+        entity.setCreatedAt(lng(p.get("createdAt"), now));
+        entity.setUpdatedAt(now);
+        entity.setDeletedAt("DELETE".equalsIgnoreCase(item.operation()) ? Long.valueOf(now) : lngNullable(p.get("deletedAt")));
+        entity.setVersion(existing == null ? 1L : existing.getVersion() + 1);
+        tagRepository.save(entity);
+        return true;
+    }
+
+    private boolean applyBookmark(String userId, SyncDtos.SyncChangeItem item, long now, List<SyncDtos.SyncConflict> conflicts) {
+        Map<String, Object> p = item.payload() != null ? item.payload() : Map.of();
+        String id = str(p.get("id"), item.id());
+        BookmarkEntity existing = bookmarkRepository.findByIdAndUserId(id, userId).orElse(null);
+
+        if (existing != null && item.baseVersion() > 0 && existing.getVersion() > item.baseVersion()
+                && existing.getUpdatedAt() > item.clientUpdatedAt()) {
+            conflicts.add(conflict("bookmark", id, item.baseVersion(), existing.getVersion(), EntityMapper.toBookmarkDto(existing)));
+            return false;
+        }
+
+        BookmarkEntity entity = existing != null ? existing : new BookmarkEntity();
+        entity.setId(id);
+        entity.setUserId(userId);
+        entity.setDocumentId(str(p.get("documentId"), ""));
+        entity.setPageNumber((int) Math.max(1L, lng(p.get("pageNumber"), 1L)));
+        entity.setTitle(str(p.get("title"), "Bookmark"));
+        entity.setNote(strNullable(p.get("note")));
+        entity.setCreatedAt(lng(p.get("createdAt"), now));
+        entity.setUpdatedAt(now);
+        entity.setDeletedAt("DELETE".equalsIgnoreCase(item.operation()) ? Long.valueOf(now) : lngNullable(p.get("deletedAt")));
+        entity.setVersion(existing == null ? 1L : existing.getVersion() + 1);
+        bookmarkRepository.save(entity);
+        return true;
+    }
+
+    private boolean applyAnnotation(String userId, SyncDtos.SyncChangeItem item, long now, List<SyncDtos.SyncConflict> conflicts) {
+        Map<String, Object> p = item.payload() != null ? item.payload() : Map.of();
+        String id = str(p.get("id"), item.id());
+        AnnotationEntity existing = annotationRepository.findByIdAndUserId(id, userId).orElse(null);
+
+        if (existing != null && item.baseVersion() > 0 && existing.getVersion() > item.baseVersion()
+                && existing.getUpdatedAt() > item.clientUpdatedAt()) {
+            conflicts.add(conflict("annotation", id, item.baseVersion(), existing.getVersion(), EntityMapper.toAnnotationDto(existing)));
+            return false;
+        }
+
+        AnnotationEntity entity = existing != null ? existing : new AnnotationEntity();
+        entity.setId(id);
+        entity.setUserId(userId);
+        entity.setDocumentId(str(p.get("documentId"), ""));
+        entity.setPageNumber((int) Math.max(0L, lng(p.get("pageNumber"), 0L)));
+        entity.setType(str(p.get("type"), "note"));
+        entity.setColor(lng(p.get("color"), 4294961979L));
+        entity.setStrokeWidth(dbl(p.get("strokeWidth"), 2.5));
+        entity.setBoundsJson(strNullable(p.get("boundsJson")));
+        entity.setPointsJson(strNullable(p.get("pointsJson")));
+        entity.setContent(strNullable(p.get("content")));
+        entity.setAuthor(strNullable(p.get("author")));
+        entity.setCreatedAt(lng(p.get("createdAt"), now));
+        entity.setUpdatedAt(now);
+        entity.setDeletedAt("DELETE".equalsIgnoreCase(item.operation()) ? Long.valueOf(now) : lngNullable(p.get("deletedAt")));
+        entity.setVersion(existing == null ? 1L : existing.getVersion() + 1);
+        annotationRepository.save(entity);
+        return true;
+    }
+
+    @SuppressWarnings("unchecked")
+    private SyncDtos.SyncConflict conflict(String type, String id, long clientVersion, long serverVersion, Object dto) {
+        Map<String, Object> map = objectMapper.convertValue(dto, Map.class);
+        return new SyncDtos.SyncConflict(type, id, clientVersion, serverVersion, "SERVER_WINS_NEWER", map);
+    }
+
+    private String str(Object v, String fallback) {
+        return v == null ? fallback : String.valueOf(v);
+    }
+
+    private String strNullable(Object v) {
+        return v == null ? null : String.valueOf(v);
+    }
+
+    private long lng(Object v, long fallback) {
+        if (v instanceof Number n) return n.longValue();
+        if (v instanceof String s) {
+            try { return Long.parseLong(s); } catch (NumberFormatException ignored) {}
+        }
+        return fallback;
+    }
+
+    private Long lngNullable(Object v) {
+        if (v == null) return null;
+        if (v instanceof Number n) return n.longValue();
+        if (v instanceof String s) {
+            try { return Long.parseLong(s); } catch (NumberFormatException ignored) {}
+        }
+        return null;
+    }
+
+    private double dbl(Object v, double fallback) {
+        if (v instanceof Number n) return n.doubleValue();
+        if (v instanceof String s) {
+            try { return Double.parseDouble(s); } catch (NumberFormatException ignored) {}
+        }
+        return fallback;
+    }
+
+    private boolean bool(Object v) {
+        if (v instanceof Boolean b) return b;
+        if (v instanceof Number n) return n.intValue() != 0;
+        if (v instanceof String s) return Boolean.parseBoolean(s);
+        return false;
+    }
+}
