@@ -11,6 +11,11 @@ class LocalFileStorage {
   static Directory? _nativeRoot;
   static Future<void>? _initFuture;
 
+  @visibleForTesting
+  static void setNativeRootForTest(Directory root) {
+    _nativeRoot = root;
+  }
+
   static Future<void> ensureInitialized() {
     if ((kIsWeb && _webBlobDb != null) || (!kIsWeb && _nativeRoot != null)) {
       return Future.value();
@@ -39,35 +44,23 @@ class LocalFileStorage {
   }
 
   static Future<Directory> _resolveNativeRoot() async {
-    try {
-      final docsDir = await getApplicationDocumentsDirectory();
-      final dir = Directory(p.join(docsDir.path, 'ReadNext', 'files'));
-      if (!await dir.exists()) {
-        await dir.create(recursive: true);
-      }
-      return dir;
-    } catch (_) {
-      final tempDir = Directory(p.join(Directory.systemTemp.path, 'readnext_files'));
-      if (!await tempDir.exists()) {
-        await tempDir.create(recursive: true);
-      }
-      return tempDir;
+    final docsDir = await getApplicationDocumentsDirectory();
+    final dir = Directory(p.join(docsDir.path, 'ReadNext', 'files'));
+    if (!await dir.exists()) {
+      await dir.create(recursive: true);
     }
+    return dir;
   }
 
   static Future<String?> saveBytes(String storageKey, Uint8List bytes) async {
     await ensureInitialized();
     final safeKey = storageKey.replaceAll(RegExp(r'[^a-zA-Z0-9._-]'), '_');
     if (kIsWeb) {
-      await _webBlobDb!.insert(
-        'blobs',
-        {
-          'storage_key': safeKey,
-          'bytes': bytes,
-          'updated_at': DateTime.now().millisecondsSinceEpoch,
-        },
-        conflictAlgorithm: ConflictAlgorithm.replace,
-      );
+      await _webBlobDb!.insert('blobs', {
+        'storage_key': safeKey,
+        'bytes': bytes,
+        'updated_at': DateTime.now().millisecondsSinceEpoch,
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
       return 'web://$safeKey';
     }
     final file = File(p.join(_nativeRoot!.path, safeKey));
@@ -76,7 +69,10 @@ class LocalFileStorage {
     return file.path;
   }
 
-  static Future<Uint8List?> readBytes(String storageKey, {String? localPath}) async {
+  static Future<Uint8List?> readBytes(
+    String storageKey, {
+    String? localPath,
+  }) async {
     await ensureInitialized();
     final safeKey = storageKey.replaceAll(RegExp(r'[^a-zA-Z0-9._-]'), '_');
     if (kIsWeb) {
@@ -106,11 +102,18 @@ class LocalFileStorage {
     return null;
   }
 
-  static Future<void> deleteBytes(String storageKey, {String? localPath}) async {
+  static Future<void> deleteBytes(
+    String storageKey, {
+    String? localPath,
+  }) async {
     await ensureInitialized();
     final safeKey = storageKey.replaceAll(RegExp(r'[^a-zA-Z0-9._-]'), '_');
     if (kIsWeb) {
-      await _webBlobDb!.delete('blobs', where: 'storage_key = ?', whereArgs: [safeKey]);
+      await _webBlobDb!.delete(
+        'blobs',
+        where: 'storage_key = ?',
+        whereArgs: [safeKey],
+      );
       return;
     }
     if (localPath != null && localPath.isNotEmpty) {

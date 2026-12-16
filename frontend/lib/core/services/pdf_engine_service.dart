@@ -24,7 +24,7 @@ class PdfInspectionResult {
   final int pageCount;
   final String extractedText;
   final bool isEncrypted;
-  final List<({String title, int pageNumber})> outlineTitles;
+  final List<({String title, int pageNumber, int level})> outlineTitles;
   final List<String> pageTexts;
 }
 
@@ -66,7 +66,10 @@ class PdfEngineService {
   final ApiClient? apiClient;
 
   /// Inspects a PDF locally: validates PDF header, opens via pdfx when supported, and extracts text/outline.
-  Future<PdfInspectionResult> inspectPdf(Uint8List bytes, {String? password}) async {
+  Future<PdfInspectionResult> inspectPdf(
+    Uint8List bytes, {
+    String? password,
+  }) async {
     if (bytes.length < 5 || String.fromCharCodes(bytes.take(5)) != '%PDF-') {
       throw Exception('Invalid or corrupted PDF file (missing %PDF- header).');
     }
@@ -74,12 +77,14 @@ class PdfEngineService {
     final parsed = PdfTextExtractor.parse(bytes);
     int pageCount = parsed.pageCount;
 
-    try {
-      final doc = await PdfDocument.openData(bytes, password: password);
-      pageCount = doc.pagesCount;
-      await doc.close();
-    } catch (_) {
-      // Fallback to pure-Dart page count when native pdfx renderer is unavailable (e.g. unit test VM)
+    if (!kIsWeb) {
+      try {
+        final doc = await PdfDocument.openData(bytes, password: password);
+        pageCount = doc.pagesCount;
+        await doc.close();
+      } catch (_) {
+        // Fall back to the local parser when the native renderer cannot open the PDF.
+      }
     }
 
     return PdfInspectionResult(
@@ -93,14 +98,17 @@ class PdfEngineService {
 
   /// Module 20: Merge PDFs (lossless PDFBox backend when online, or page-raster PDF assembly offline).
   Future<Uint8List> mergePdfs(List<Uint8List> files) async {
-    if (files.length < 2) throw Exception('Select at least 2 PDF files to merge.');
+    if (files.length < 2) {
+      throw Exception('Select at least 2 PDF files to merge.');
+    }
     final client = apiClient;
     if (client != null && client.hasToken) {
       try {
         return await client.postMultipartBytes(
           '/v1/pdf/merge',
           files: [
-            for (int i = 0; i < files.length; i++) (field: 'files', fileName: 'part_$i.pdf', bytes: files[i]),
+            for (int i = 0; i < files.length; i++)
+              (field: 'files', fileName: 'part_$i.pdf', bytes: files[i]),
           ],
         );
       } catch (_) {}
@@ -149,7 +157,10 @@ class PdfEngineService {
   }
 
   /// Module 22: Compress PDF using quality presets (Low, Medium, High).
-  Future<Uint8List> compressPdf(Uint8List bytes, {String preset = 'medium'}) async {
+  Future<Uint8List> compressPdf(
+    Uint8List bytes, {
+    String preset = 'medium',
+  }) async {
     final client = apiClient;
     if (client != null && client.hasToken) {
       try {
@@ -189,7 +200,11 @@ class PdfEngineService {
   }
 
   /// Module 23: Rotate selected pages (90, 180, 270) and save.
-  Future<Uint8List> rotatePages(Uint8List bytes, List<int> oneBasedPages, int degrees) async {
+  Future<Uint8List> rotatePages(
+    Uint8List bytes,
+    List<int> oneBasedPages,
+    int degrees,
+  ) async {
     final client = apiClient;
     if (client != null && client.hasToken) {
       try {
@@ -215,12 +230,18 @@ class PdfEngineService {
       if (rot % 360 != 0) {
         decoded = img.copyRotate(decoded, angle: rot.toDouble());
       }
-      final finalBytes = Uint8List.fromList(img.encodeJpg(decoded, quality: 88));
+      final finalBytes = Uint8List.fromList(
+        img.encodeJpg(decoded, quality: 88),
+      );
       out.addPage(
         pw.Page(
-          pageFormat: PdfPageFormat(decoded.width.toDouble(), decoded.height.toDouble()),
+          pageFormat: PdfPageFormat(
+            decoded.width.toDouble(),
+            decoded.height.toDouble(),
+          ),
           margin: pw.EdgeInsets.zero,
-          build: (_) => pw.Image(pw.MemoryImage(finalBytes), fit: pw.BoxFit.fill),
+          build: (_) =>
+              pw.Image(pw.MemoryImage(finalBytes), fit: pw.BoxFit.fill),
         ),
       );
     }
@@ -228,8 +249,13 @@ class PdfEngineService {
   }
 
   /// Module 24 & 25: Extract / Delete / Reorder pages offline (or via backend PDFBox).
-  Future<Uint8List> reorderOrExtractPages(Uint8List bytes, List<int> oneBasedPages) async {
-    if (oneBasedPages.isEmpty) throw Exception('At least 1 page must be selected.');
+  Future<Uint8List> reorderOrExtractPages(
+    Uint8List bytes,
+    List<int> oneBasedPages,
+  ) async {
+    if (oneBasedPages.isEmpty) {
+      throw Exception('At least 1 page must be selected.');
+    }
     final client = apiClient;
     if (client != null && client.hasToken) {
       try {
@@ -251,13 +277,18 @@ class PdfEngineService {
           pw.Page(
             pageFormat: PdfPageFormat(page.width, page.height),
             margin: pw.EdgeInsets.zero,
-            build: (_) => pw.Image(pw.MemoryImage(page.pngBytes), fit: pw.BoxFit.fill),
+            build: (_) =>
+                pw.Image(pw.MemoryImage(page.pngBytes), fit: pw.BoxFit.fill),
           ),
         );
         added++;
       }
     }
-    if (added == 0) throw Exception('Selected pages are out of range (1-${rendered.length}).');
+    if (added == 0) {
+      throw Exception(
+        'Selected pages are out of range (1-${rendered.length}).',
+      );
+    }
     return await out.save();
   }
 
@@ -293,17 +324,33 @@ class PdfEngineService {
           opacity: opacity.clamp(0.08, 0.95),
           child: pw.Text(
             text,
-            style: pw.TextStyle(fontSize: fontSize, fontWeight: pw.FontWeight.bold, color: color),
+            style: pw.TextStyle(
+              fontSize: fontSize,
+              fontWeight: pw.FontWeight.bold,
+              color: color,
+            ),
           ),
         );
         if (position == 'top') {
-          return pw.Positioned(top: 36, left: 0, right: 0, child: pw.Center(child: widget));
+          return pw.Positioned(
+            top: 36,
+            left: 0,
+            right: 0,
+            child: pw.Center(child: widget),
+          );
         } else if (position == 'bottom') {
-          return pw.Positioned(bottom: 36, left: 0, right: 0, child: pw.Center(child: widget));
+          return pw.Positioned(
+            bottom: 36,
+            left: 0,
+            right: 0,
+            child: pw.Center(child: widget),
+          );
         } else if (position == 'center') {
           return pw.Center(child: widget);
         }
-        return pw.Center(child: pw.Transform.rotate(angle: 0.55, child: widget));
+        return pw.Center(
+          child: pw.Transform.rotate(angle: 0.55, child: widget),
+        );
       },
     );
   }
@@ -323,8 +370,10 @@ class PdfEngineService {
           '/v1/pdf/header-footer',
           files: [(field: 'file', fileName: 'input.pdf', bytes: bytes)],
           fields: {
-            if (headerText != null && headerText.trim().isNotEmpty) 'headerText': headerText.trim(),
-            if (footerText != null && footerText.trim().isNotEmpty) 'footerText': footerText.trim(),
+            if (headerText != null && headerText.trim().isNotEmpty)
+              'headerText': headerText.trim(),
+            if (footerText != null && footerText.trim().isNotEmpty)
+              'footerText': footerText.trim(),
             'includePageNumbers': includePageNumbers.toString(),
             'position': numberPosition,
           },
@@ -342,23 +391,53 @@ class PdfEngineService {
               pw.Positioned(
                 top: 14,
                 left: 24,
-                child: pw.Text(headerText.trim(), style: const pw.TextStyle(fontSize: 10, color: PdfColors.grey700)),
+                child: pw.Text(
+                  headerText.trim(),
+                  style: const pw.TextStyle(
+                    fontSize: 10,
+                    color: PdfColors.grey700,
+                  ),
+                ),
               ),
             if (footerText != null && footerText.trim().isNotEmpty)
               pw.Positioned(
                 bottom: 14,
                 left: 24,
-                child: pw.Text(footerText.trim(), style: const pw.TextStyle(fontSize: 10, color: PdfColors.grey700)),
+                child: pw.Text(
+                  footerText.trim(),
+                  style: const pw.TextStyle(
+                    fontSize: 10,
+                    color: PdfColors.grey700,
+                  ),
+                ),
               ),
             if (includePageNumbers)
               pw.Positioned(
                 top: numberPosition.startsWith('top') ? 14 : null,
                 bottom: numberPosition.startsWith('bottom') ? 14 : null,
-                left: numberPosition.endsWith('left') ? 24 : (numberPosition.endsWith('center') ? 0 : null),
-                right: numberPosition.endsWith('right') ? 24 : (numberPosition.endsWith('center') ? 0 : null),
+                left: numberPosition.endsWith('left')
+                    ? 24
+                    : (numberPosition.endsWith('center') ? 0 : null),
+                right: numberPosition.endsWith('right')
+                    ? 24
+                    : (numberPosition.endsWith('center') ? 0 : null),
                 child: numberPosition.endsWith('center')
-                    ? pw.Center(child: pw.Text(label, style: const pw.TextStyle(fontSize: 10, color: PdfColors.blueGrey800)))
-                    : pw.Text(label, style: const pw.TextStyle(fontSize: 10, color: PdfColors.blueGrey800)),
+                    ? pw.Center(
+                        child: pw.Text(
+                          label,
+                          style: const pw.TextStyle(
+                            fontSize: 10,
+                            color: PdfColors.blueGrey800,
+                          ),
+                        ),
+                      )
+                    : pw.Text(
+                        label,
+                        style: const pw.TextStyle(
+                          fontSize: 10,
+                          color: PdfColors.blueGrey800,
+                        ),
+                      ),
               ),
           ],
         );
@@ -367,7 +446,10 @@ class PdfEngineService {
   }
 
   /// Module 28: Convert multiple images into a single PDF.
-  Future<Uint8List> imagesToPdf(List<Uint8List> imageBytesList, {String pageSize = 'a4'}) async {
+  Future<Uint8List> imagesToPdf(
+    List<Uint8List> imageBytesList, {
+    String pageSize = 'a4',
+  }) async {
     if (imageBytesList.isEmpty) throw Exception('Select at least one image.');
     final doc = pw.Document();
     final format = switch (pageSize.toLowerCase()) {
@@ -383,7 +465,10 @@ class PdfEngineService {
       doc.addPage(
         pw.Page(
           pageFormat: pageSize == 'fit'
-              ? PdfPageFormat(decoded.width.toDouble(), decoded.height.toDouble())
+              ? PdfPageFormat(
+                  decoded.width.toDouble(),
+                  decoded.height.toDouble(),
+                )
               : format,
           margin: const pw.EdgeInsets.all(16),
           build: (_) => pw.Center(child: pw.Image(mem, fit: pw.BoxFit.contain)),
@@ -405,12 +490,21 @@ class PdfEngineService {
     final results = <({int pageNumber, Uint8List bytes})>[];
     for (int i = 0; i < rendered.length; i++) {
       final pageNum = i + 1;
-      if (selectedPages != null && selectedPages.isNotEmpty && !selectedPages.contains(pageNum)) continue;
+      if (selectedPages != null &&
+          selectedPages.isNotEmpty &&
+          !selectedPages.contains(pageNum)) {
+        continue;
+      }
       final png = rendered[i].pngBytes;
       if (format.toLowerCase() == 'jpg' || format.toLowerCase() == 'jpeg') {
         final decoded = img.decodePng(png);
         if (decoded == null) continue;
-        results.add((pageNumber: pageNum, bytes: Uint8List.fromList(img.encodeJpg(decoded, quality: quality.clamp(30, 100)))));
+        results.add((
+          pageNumber: pageNum,
+          bytes: Uint8List.fromList(
+            img.encodeJpg(decoded, quality: quality.clamp(30, 100)),
+          ),
+        ));
       } else {
         results.add((pageNumber: pageNum, bytes: png));
       }
@@ -430,7 +524,9 @@ class PdfEngineService {
   }) async {
     final client = apiClient;
     if (client == null || !client.hasToken) {
-      throw Exception('Standard 128-bit PDF encryption requires an active ReadNext backend session.');
+      throw Exception(
+        'Standard 128-bit PDF encryption requires an active ReadNext backend session.',
+      );
     }
     return client.postMultipartBytes(
       '/v1/pdf/protect',
@@ -453,7 +549,9 @@ class PdfEngineService {
   }) async {
     final client = apiClient;
     if (client == null || !client.hasToken) {
-      throw Exception('Unlocking encrypted PDFs requires an active ReadNext backend session.');
+      throw Exception(
+        'Unlocking encrypted PDFs requires an active ReadNext backend session.',
+      );
     }
     return client.postMultipartBytes(
       '/v1/pdf/unlock',
@@ -484,7 +582,10 @@ class PdfEngineService {
               color: PdfColor(1, 1, 1, 0.88),
               border: pw.Border.all(color: PdfColors.blue700, width: 0.7),
             ),
-            child: pw.Text(text, style: pw.TextStyle(fontSize: fontSize, color: PdfColors.black)),
+            child: pw.Text(
+              text,
+              style: pw.TextStyle(fontSize: fontSize, color: PdfColors.black),
+            ),
           ),
         );
       },
@@ -519,12 +620,35 @@ class PdfEngineService {
               mainAxisSize: pw.MainAxisSize.min,
               children: [
                 if (signaturePngBytes != null) ...[
-                  pw.Image(pw.MemoryImage(signaturePngBytes), height: 32, fit: pw.BoxFit.contain),
+                  pw.Image(
+                    pw.MemoryImage(signaturePngBytes),
+                    height: 32,
+                    fit: pw.BoxFit.contain,
+                  ),
                   pw.SizedBox(height: 4),
                 ],
-                pw.Text('Digitally Signed by $signerName', style: pw.TextStyle(fontSize: 9, fontWeight: pw.FontWeight.bold, color: PdfColors.blue900)),
-                pw.Text('Reason: $reason', style: const pw.TextStyle(fontSize: 7.5, color: PdfColors.grey800)),
-                pw.Text('Date: ${DateTime.now().toUtc().toIso8601String().substring(0, 19)}Z', style: const pw.TextStyle(fontSize: 7, color: PdfColors.grey600)),
+                pw.Text(
+                  'Digitally Signed by $signerName',
+                  style: pw.TextStyle(
+                    fontSize: 9,
+                    fontWeight: pw.FontWeight.bold,
+                    color: PdfColors.blue900,
+                  ),
+                ),
+                pw.Text(
+                  'Reason: $reason',
+                  style: const pw.TextStyle(
+                    fontSize: 7.5,
+                    color: PdfColors.grey800,
+                  ),
+                ),
+                pw.Text(
+                  'Date: ${DateTime.now().toUtc().toIso8601String().substring(0, 19)}Z',
+                  style: const pw.TextStyle(
+                    fontSize: 7,
+                    color: PdfColors.grey600,
+                  ),
+                ),
               ],
             ),
           ),
@@ -534,7 +658,8 @@ class PdfEngineService {
   }
 
   /// Module 38: Smart OCR (English, Hindi, Marathi).
-  Future<({bool engineAvailable, String engineName, String text, String note})> runSmartOcr(
+  Future<({bool engineAvailable, String engineName, String text, String note})>
+  runSmartOcr(
     Uint8List fileBytes, {
     required String fileName,
     required String language,
@@ -546,26 +671,46 @@ class PdfEngineService {
       _ => 'eng',
     };
 
-    if (!kIsWeb && (Platform.isWindows || Platform.isLinux || Platform.isMacOS)) {
+    if (!kIsWeb &&
+        (Platform.isWindows || Platform.isLinux || Platform.isMacOS)) {
       try {
         final ver = await Process.run('tesseract', ['--version']);
         if (ver.exitCode == 0) {
-          final tempDir = await Directory.systemTemp.createTemp('readnext_ocr_');
+          final tempDir = await Directory.systemTemp.createTemp(
+            'readnext_ocr_',
+          );
           try {
-            final isPdf = fileBytes.length >= 4 && fileBytes[0] == 0x25 && fileBytes[1] == 0x50;
+            final isPdf =
+                fileBytes.length >= 4 &&
+                fileBytes[0] == 0x25 &&
+                fileBytes[1] == 0x50;
             final sb = StringBuffer();
             if (isPdf) {
-              final imgs = await pdfToImages(fileBytes, format: 'png', scale: 2.0);
+              final imgs = await pdfToImages(
+                fileBytes,
+                format: 'png',
+                scale: 2.0,
+              );
               for (final item in imgs.take(15)) {
                 final f = File('${tempDir.path}/page_${item.pageNumber}.png');
                 await f.writeAsBytes(item.bytes);
-                final res = await Process.run('tesseract', [f.path, 'stdout', '-l', langCode]);
+                final res = await Process.run('tesseract', [
+                  f.path,
+                  'stdout',
+                  '-l',
+                  langCode,
+                ]);
                 sb.writeln('--- Page ${item.pageNumber} ---\n${res.stdout}');
               }
             } else {
               final f = File('${tempDir.path}/$fileName');
               await f.writeAsBytes(fileBytes);
-              final res = await Process.run('tesseract', [f.path, 'stdout', '-l', langCode]);
+              final res = await Process.run('tesseract', [
+                f.path,
+                'stdout',
+                '-l',
+                langCode,
+              ]);
               sb.write(res.stdout);
             }
             return (
@@ -607,13 +752,17 @@ class PdfEngineService {
       engineAvailable: false,
       engineName: 'Embedded PDF Fallback',
       text: embedded,
-      note: 'Tesseract OCR ($langCode traineddata) is not installed on this device and server OCR is offline. '
+      note:
+          'Tesseract OCR ($langCode traineddata) is not installed on this device and server OCR is offline. '
           '${embedded.isEmpty ? 'No embedded text stream found in scanned image/PDF.' : 'Extracted embedded PDF text stream as fallback.'}',
     );
   }
 
   /// Module 39: Convert PDF to valid OOXML Word (.docx), Excel (.xlsx), or PowerPoint (.pptx) offline.
-  Future<Uint8List> convertPdfToOffice(Uint8List pdfBytes, {required String format}) async {
+  Future<Uint8List> convertPdfToOffice(
+    Uint8List pdfBytes, {
+    required String format,
+  }) async {
     final parsed = PdfTextExtractor.parse(pdfBytes);
     final pageTexts = parsed.pageTexts;
     final fmt = format.toLowerCase();
@@ -626,10 +775,15 @@ class PdfEngineService {
   }
 
   /// Module 40: Compare two PDFs page-by-page.
-  Future<PdfCompareOutput> comparePdfs(Uint8List leftBytes, Uint8List rightBytes) async {
+  Future<PdfCompareOutput> comparePdfs(
+    Uint8List leftBytes,
+    Uint8List rightBytes,
+  ) async {
     final left = PdfTextExtractor.parse(leftBytes);
     final right = PdfTextExtractor.parse(rightBytes);
-    final maxPages = left.pageCount > right.pageCount ? left.pageCount : right.pageCount;
+    final maxPages = left.pageCount > right.pageCount
+        ? left.pageCount
+        : right.pageCount;
     final diffs = <PdfComparePageDiff>[];
     int changed = 0;
 
@@ -638,18 +792,26 @@ class PdfEngineService {
       final rt = i < right.pageTexts.length ? right.pageTexts[i].trim() : '';
       final same = lt == rt;
       if (!same) changed++;
-      final leftSet = lt.split(RegExp(r'\r?\n')).where((l) => l.trim().isNotEmpty).toSet();
-      final rightSet = rt.split(RegExp(r'\r?\n')).where((l) => l.trim().isNotEmpty).toSet();
+      final leftSet = lt
+          .split(RegExp(r'\r?\n'))
+          .where((l) => l.trim().isNotEmpty)
+          .toSet();
+      final rightSet = rt
+          .split(RegExp(r'\r?\n'))
+          .where((l) => l.trim().isNotEmpty)
+          .toSet();
       final added = rightSet.where((l) => !leftSet.contains(l)).length;
       final removed = leftSet.where((l) => !rightSet.contains(l)).length;
-      diffs.add(PdfComparePageDiff(
-        pageNumber: i + 1,
-        identical: same,
-        leftPreview: lt.length > 220 ? '${lt.substring(0, 220)}...' : lt,
-        rightPreview: rt.length > 220 ? '${rt.substring(0, 220)}...' : rt,
-        addedLines: added,
-        removedLines: removed,
-      ));
+      diffs.add(
+        PdfComparePageDiff(
+          pageNumber: i + 1,
+          identical: same,
+          leftPreview: lt.length > 220 ? '${lt.substring(0, 220)}...' : lt,
+          rightPreview: rt.length > 220 ? '${rt.substring(0, 220)}...' : rt,
+          addedLines: added,
+          removedLines: removed,
+        ),
+      );
     }
     return PdfCompareOutput(
       leftPages: left.pageCount,
@@ -660,7 +822,10 @@ class PdfEngineService {
   }
 
   /// Module 41: Attempt structural PDF repair via backend PDFBox or offline re-render.
-  Future<({bool repaired, int pagesRecovered, String message, Uint8List? bytes})> repairPdf(Uint8List bytes) async {
+  Future<
+    ({bool repaired, int pagesRecovered, String message, Uint8List? bytes})
+  >
+  repairPdf(Uint8List bytes) async {
     final client = apiClient;
     if (client != null && client.hasToken) {
       try {
@@ -673,7 +838,8 @@ class PdfEngineService {
         return (
           repaired: data['repaired'] == true,
           pagesRecovered: (data['recoveredPages'] as num?)?.toInt() ?? 0,
-          message: (data['diagnosticMessage'] as String?) ?? 'Repaired via server.',
+          message:
+              (data['diagnosticMessage'] as String?) ?? 'Repaired via server.',
           bytes: b64 != null ? base64Decode(b64) : null,
         );
       } catch (_) {}
@@ -687,7 +853,8 @@ class PdfEngineService {
           pw.Page(
             pageFormat: PdfPageFormat(page.width, page.height),
             margin: pw.EdgeInsets.zero,
-            build: (_) => pw.Image(pw.MemoryImage(page.pngBytes), fit: pw.BoxFit.fill),
+            build: (_) =>
+                pw.Image(pw.MemoryImage(page.pngBytes), fit: pw.BoxFit.fill),
           ),
         );
       }
@@ -723,10 +890,26 @@ class PdfEngineService {
       if (decoded == null) continue;
       for (final box in boxes.where((b) => b.pageNumber == pageNum)) {
         final x1 = (box.x * decoded.width).round().clamp(0, decoded.width - 1);
-        final y1 = (box.y * decoded.height).round().clamp(0, decoded.height - 1);
-        final x2 = ((box.x + box.w) * decoded.width).round().clamp(x1 + 2, decoded.width);
-        final y2 = ((box.y + box.h) * decoded.height).round().clamp(y1 + 2, decoded.height);
-        img.fillRect(decoded, x1: x1, y1: y1, x2: x2, y2: y2, color: img.ColorRgb8(0, 0, 0));
+        final y1 = (box.y * decoded.height).round().clamp(
+          0,
+          decoded.height - 1,
+        );
+        final x2 = ((box.x + box.w) * decoded.width).round().clamp(
+          x1 + 2,
+          decoded.width,
+        );
+        final y2 = ((box.y + box.h) * decoded.height).round().clamp(
+          y1 + 2,
+          decoded.height,
+        );
+        img.fillRect(
+          decoded,
+          x1: x1,
+          y1: y1,
+          x2: x2,
+          y2: y2,
+          color: img.ColorRgb8(0, 0, 0),
+        );
       }
       final finalJpg = Uint8List.fromList(img.encodeJpg(decoded, quality: 90));
       out.addPage(
@@ -771,12 +954,20 @@ class PdfEngineService {
                     padding: const pw.EdgeInsets.all(8),
                     decoration: pw.BoxDecoration(
                       color: PdfColor(1, 1, 1, 0.92),
-                      border: pw.Border.all(color: PdfColors.grey600, width: 0.6),
+                      border: pw.Border.all(
+                        color: PdfColors.grey600,
+                        width: 0.6,
+                      ),
                     ),
                     child: pw.Column(
                       crossAxisAlignment: pw.CrossAxisAlignment.start,
                       children: formValues.entries
-                          .map((e) => pw.Text('${e.key}: ${e.value}', style: const pw.TextStyle(fontSize: 9)))
+                          .map(
+                            (e) => pw.Text(
+                              '${e.key}: ${e.value}',
+                              style: const pw.TextStyle(fontSize: 9),
+                            ),
+                          )
                           .toList(),
                     ),
                   ),
@@ -791,7 +982,14 @@ class PdfEngineService {
 
   Future<Uint8List> _overlayOnPages(
     Uint8List bytes, {
-    required pw.Widget Function(pw.Context ctx, int pageNumber, int totalPages, double width, double height) overlayBuilder,
+    required pw.Widget Function(
+      pw.Context ctx,
+      int pageNumber,
+      int totalPages,
+      double width,
+      double height,
+    )
+    overlayBuilder,
   }) async {
     final rendered = await _renderAllPages(bytes, scale: 1.5);
     final out = pw.Document();
@@ -816,7 +1014,8 @@ class PdfEngineService {
   }
 
   /// Renders all pages of a PDF using pdfx (with Printing.raster fallback).
-  Future<List<({double width, double height, Uint8List pngBytes})>> _renderAllPages(
+  Future<List<({double width, double height, Uint8List pngBytes})>>
+  _renderAllPages(
     Uint8List bytes, {
     double scale = 1.5,
     String? password,
@@ -835,7 +1034,11 @@ class PdfEngineService {
               backgroundColor: '#FFFFFF',
             );
             if (imgRes != null) {
-              list.add((width: page.width, height: page.height, pngBytes: imgRes.bytes));
+              list.add((
+                width: page.width,
+                height: page.height,
+                pngBytes: imgRes.bytes,
+              ));
             }
           } finally {
             await page.close();
@@ -858,7 +1061,9 @@ class PdfEngineService {
       ));
     }
     if (list.isEmpty) {
-      throw Exception('Unable to render PDF pages. The file may be encrypted or unsupported.');
+      throw Exception(
+        'Unable to render PDF pages. The file may be encrypted or unsupported.',
+      );
     }
     return list;
   }
@@ -877,7 +1082,9 @@ class PdfEngineService {
         final start = int.tryParse(parts[0].trim()) ?? 1;
         final end = int.tryParse(parts[1].trim()) ?? start;
         if (start < 1 || end > total || start > end) {
-          throw Exception('Invalid page range "$t" (document has $total pages).');
+          throw Exception(
+            'Invalid page range "$t" (document has $total pages).',
+          );
         }
         groups.add([for (int p = start; p <= end; p++) p]);
       } else {
@@ -888,69 +1095,111 @@ class PdfEngineService {
         groups.add([p]);
       }
     }
-    if (groups.isEmpty) throw Exception('Specify page ranges like "1-2, 3-4" or "all".');
+    if (groups.isEmpty) {
+      throw Exception('Specify page ranges like "1-2, 3-4" or "all".');
+    }
     return groups;
   }
 
   Uint8List _buildDocx(List<String> pageTexts) {
     final archive = Archive();
-    _addTextEntry(archive, '[Content_Types].xml', '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+    _addTextEntry(
+      archive,
+      '[Content_Types].xml',
+      '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
   <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
   <Default Extension="xml" ContentType="application/xml"/>
   <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
-</Types>''');
-    _addTextEntry(archive, '_rels/.rels', '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+</Types>''',
+    );
+    _addTextEntry(
+      archive,
+      '_rels/.rels',
+      '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
   <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
-</Relationships>''');
+</Relationships>''',
+    );
     final sb = StringBuffer();
     for (int i = 0; i < pageTexts.length; i++) {
-      sb.write('<w:p><w:r><w:rPr><w:b/></w:rPr><w:t>Page ${i + 1}</w:t></w:r></w:p>');
+      sb.write(
+        '<w:p><w:r><w:rPr><w:b/></w:rPr><w:t>Page ${i + 1}</w:t></w:r></w:p>',
+      );
       for (final line in pageTexts[i].split(RegExp(r'\r?\n'))) {
         if (line.trim().isNotEmpty) {
-          sb.write('<w:p><w:r><w:t xml:space="preserve">${_xmlEscape(line)}</w:t></w:r></w:p>');
+          sb.write(
+            '<w:p><w:r><w:t xml:space="preserve">${_xmlEscape(line)}</w:t></w:r></w:p>',
+          );
         }
       }
     }
-    _addTextEntry(archive, 'word/document.xml', '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>$sb</w:body></w:document>''');
+    _addTextEntry(
+      archive,
+      'word/document.xml',
+      '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>$sb</w:body></w:document>''',
+    );
     return Uint8List.fromList(ZipEncoder().encode(archive));
   }
 
   Uint8List _buildXlsx(List<String> pageTexts) {
     final archive = Archive();
-    _addTextEntry(archive, '[Content_Types].xml', '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+    _addTextEntry(
+      archive,
+      '[Content_Types].xml',
+      '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
   <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
   <Default Extension="xml" ContentType="application/xml"/>
   <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
   <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
-</Types>''');
-    _addTextEntry(archive, '_rels/.rels', '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+</Types>''',
+    );
+    _addTextEntry(
+      archive,
+      '_rels/.rels',
+      '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
   <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
-</Relationships>''');
-    _addTextEntry(archive, 'xl/_rels/workbook.xml.rels', '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+</Relationships>''',
+    );
+    _addTextEntry(
+      archive,
+      'xl/_rels/workbook.xml.rels',
+      '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
   <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
-</Relationships>''');
-    _addTextEntry(archive, 'xl/workbook.xml', '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+</Relationships>''',
+    );
+    _addTextEntry(
+      archive,
+      'xl/workbook.xml',
+      '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
   <sheets><sheet name="ReadNext PDF Export" sheetId="1" r:id="rId1"/></sheets>
-</workbook>''');
+</workbook>''',
+    );
     final rows = StringBuffer()
-      ..write('<row r="1"><c r="A1" t="inlineStr"><is><t>Page</t></is></c><c r="B1" t="inlineStr"><is><t>Extracted Line</t></is></c></row>');
+      ..write(
+        '<row r="1"><c r="A1" t="inlineStr"><is><t>Page</t></is></c><c r="B1" t="inlineStr"><is><t>Extracted Line</t></is></c></row>',
+      );
     int r = 2;
     for (int i = 0; i < pageTexts.length; i++) {
       for (final line in pageTexts[i].split(RegExp(r'\r?\n'))) {
         if (line.trim().isEmpty) continue;
-        rows.write('<row r="$r"><c r="A$r"><v>${i + 1}</v></c><c r="B$r" t="inlineStr"><is><t>${_xmlEscape(line)}</t></is></c></row>');
+        rows.write(
+          '<row r="$r"><c r="A$r"><v>${i + 1}</v></c><c r="B$r" t="inlineStr"><is><t>${_xmlEscape(line)}</t></is></c></row>',
+        );
         r++;
       }
     }
-    _addTextEntry(archive, 'xl/worksheets/sheet1.xml', '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>$rows</sheetData></worksheet>''');
+    _addTextEntry(
+      archive,
+      'xl/worksheets/sheet1.xml',
+      '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>$rows</sheetData></worksheet>''',
+    );
     return Uint8List.fromList(ZipEncoder().encode(archive));
   }
 
@@ -961,30 +1210,52 @@ class PdfEngineService {
     final sldIds = StringBuffer();
     final rels = StringBuffer();
     for (int i = 1; i <= count; i++) {
-      overrides.write('<Override PartName="/ppt/slides/slide$i.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>');
+      overrides.write(
+        '<Override PartName="/ppt/slides/slide$i.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>',
+      );
       sldIds.write('<p:sldId id="${255 + i}" r:id="rId$i"/>');
-      rels.write('<Relationship Id="rId$i" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide$i.xml"/>');
+      rels.write(
+        '<Relationship Id="rId$i" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide$i.xml"/>',
+      );
     }
-    _addTextEntry(archive, '[Content_Types].xml', '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+    _addTextEntry(
+      archive,
+      '[Content_Types].xml',
+      '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
   <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
   <Default Extension="xml" ContentType="application/xml"/>
   <Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/>
   $overrides
-</Types>''');
-    _addTextEntry(archive, '_rels/.rels', '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+</Types>''',
+    );
+    _addTextEntry(
+      archive,
+      '_rels/.rels',
+      '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
   <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/>
-</Relationships>''');
-    _addTextEntry(archive, 'ppt/_rels/presentation.xml.rels',
-        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">$rels</Relationships>');
-    _addTextEntry(archive, 'ppt/presentation.xml', '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+</Relationships>''',
+    );
+    _addTextEntry(
+      archive,
+      'ppt/_rels/presentation.xml.rels',
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">$rels</Relationships>',
+    );
+    _addTextEntry(
+      archive,
+      'ppt/presentation.xml',
+      '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
   <p:sldIdLst>$sldIds</p:sldIdLst><p:sldSz cx="9144000" cy="6858000"/>
-</p:presentation>''');
+</p:presentation>''',
+    );
     for (int i = 0; i < count; i++) {
       final body = i < pageTexts.length ? pageTexts[i] : '';
-      _addTextEntry(archive, 'ppt/slides/slide${i + 1}.xml', '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+      _addTextEntry(
+        archive,
+        'ppt/slides/slide${i + 1}.xml',
+        '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
   <p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>
     <p:sp><p:nvSpPr><p:cNvPr id="2" name="SlideText"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr>
@@ -992,7 +1263,8 @@ class PdfEngineService {
       <p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>${_xmlEscape('Slide ${i + 1}\n$body')}</a:t></a:r></a:p></p:txBody>
     </p:sp>
   </p:spTree></p:cSld>
-</p:sld>''');
+</p:sld>''',
+      );
     }
     return Uint8List.fromList(ZipEncoder().encode(archive));
   }

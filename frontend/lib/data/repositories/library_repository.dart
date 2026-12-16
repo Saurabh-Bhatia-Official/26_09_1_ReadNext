@@ -9,7 +9,8 @@ import '../../core/database/readnext_db.dart';
 import '../../core/local_storage/file_storage.dart';
 
 class LibraryRepository {
-  LibraryRepository({ReadNextDatabase? dbProvider}) : _dbProvider = dbProvider ?? ReadNextDatabase.instance;
+  LibraryRepository({ReadNextDatabase? dbProvider})
+    : _dbProvider = dbProvider ?? ReadNextDatabase.instance;
 
   final ReadNextDatabase _dbProvider;
   static const _uuid = Uuid();
@@ -42,14 +43,19 @@ class LibraryRepository {
     if (cleanName.isEmpty) throw Exception('Folder name cannot be empty');
 
     if (id != null) {
-      final existing = await db.query('folders', where: 'id = ? AND user_id = ?', whereArgs: [id, userId], limit: 1);
+      final existing = await db.query(
+        'folders',
+        where: 'id = ? AND user_id = ?',
+        whereArgs: [id, userId],
+        limit: 1,
+      );
       if (existing.isNotEmpty) {
         final nextVer = ((existing.first['version'] as int?) ?? 1) + 1;
         await db.update(
           'folders',
           {
             'name': cleanName,
-            'parent_id': parentId,
+            'parent_id': ?parentId,
             'color': color,
             'updated_at': now,
             'version': nextVer,
@@ -58,9 +64,18 @@ class LibraryRepository {
           where: 'id = ?',
           whereArgs: [id],
         );
-        final updated = _folderFromRow((await db.query('folders', where: 'id = ?', whereArgs: [id])).first);
+        final updated = _folderFromRow(
+          (await db.query('folders', where: 'id = ?', whereArgs: [id])).first,
+        );
         if (queueSync) {
-          await _enqueueOutbox(userId, 'folder', id, 'UPSERT', updated.toSyncJson(), nextVer - 1);
+          await _enqueueOutbox(
+            userId,
+            'folder',
+            id,
+            'UPSERT',
+            updated.toSyncJson(),
+            nextVer - 1,
+          );
         }
         return updated;
       }
@@ -90,26 +105,98 @@ class LibraryRepository {
       'sync_status': 'PENDING',
     });
     if (queueSync) {
-      await _enqueueOutbox(userId, 'folder', folderId, 'UPSERT', folder.toSyncJson(), 0);
+      await _enqueueOutbox(
+        userId,
+        'folder',
+        folderId,
+        'UPSERT',
+        folder.toSyncJson(),
+        0,
+      );
     }
     return folder;
   }
 
-  Future<void> deleteFolder(String userId, String folderId, {bool queueSync = true}) async {
+  Future<void> deleteFolder(
+    String userId,
+    String folderId, {
+    bool queueSync = true,
+  }) async {
     final db = await _db;
     final now = DateTime.now().millisecondsSinceEpoch;
-    final existing = await db.query('folders', where: 'id = ? AND user_id = ?', whereArgs: [folderId, userId], limit: 1);
-    if (existing.isEmpty) return;
-    final ver = ((existing.first['version'] as int?) ?? 1) + 1;
-    await db.update('documents', {'folder_id': null, 'updated_at': now}, where: 'folder_id = ? AND user_id = ?', whereArgs: [folderId, userId]);
-    await db.update(
+    final existing = await db.query(
       'folders',
-      {'deleted_at': now, 'updated_at': now, 'version': ver, 'sync_status': 'PENDING'},
       where: 'id = ? AND user_id = ?',
       whereArgs: [folderId, userId],
+      limit: 1,
     );
-    if (queueSync) {
-      await _enqueueOutbox(userId, 'folder', folderId, 'DELETE', {'id': folderId, 'deletedAt': now}, ver - 1);
+    if (existing.isEmpty) return;
+    final folderIds = <String>{folderId};
+    var pending = <String>{folderId};
+    while (pending.isNotEmpty) {
+      final children = await db.query(
+        'folders',
+        columns: ['id'],
+        where:
+            'user_id = ? AND deleted_at IS NULL AND parent_id IN (${List.filled(pending.length, '?').join(',')})',
+        whereArgs: [userId, ...pending],
+      );
+      pending = children
+          .map((row) => row['id'] as String)
+          .toSet()
+          .difference(folderIds);
+      folderIds.addAll(pending);
+    }
+
+    final idList = folderIds.toList();
+    final docs = await db.query(
+      'documents',
+      where:
+          'user_id = ? AND folder_id IN (${List.filled(idList.length, '?').join(',')})',
+      whereArgs: [userId, ...idList],
+    );
+    for (final row in docs) {
+      final tagRows = await db.query(
+        'document_tags',
+        columns: ['tag_id'],
+        where: 'document_id = ?',
+        whereArgs: [row['id']],
+      );
+      await updateDocument(
+        _docFromRow(
+          row,
+          tagRows.map((tag) => tag['tag_id'] as String).toList(),
+        ).copyWith(clearFolder: true),
+      );
+    }
+
+    for (final id in idList) {
+      final folder = await db.query(
+        'folders',
+        columns: ['version'],
+        where: 'id = ? AND user_id = ?',
+        whereArgs: [id, userId],
+        limit: 1,
+      );
+      if (folder.isEmpty) continue;
+      final version = (folder.first['version'] as int?) ?? 1;
+      await db.update(
+        'folders',
+        {
+          'deleted_at': now,
+          'updated_at': now,
+          'version': version + 1,
+          'sync_status': 'PENDING',
+        },
+        where: 'id = ? AND user_id = ?',
+        whereArgs: [id, userId],
+      );
+      if (queueSync) {
+        await _enqueueOutbox(userId, 'folder', id, 'DELETE', {
+          'id': id,
+          'deletedAt': now,
+        }, version);
+      }
     }
   }
 
@@ -145,7 +232,9 @@ class LibraryRepository {
       where.add('d.last_opened_at IS NOT NULL');
     }
     if (tagId != null && tagId.isNotEmpty) {
-      where.add('EXISTS (SELECT 1 FROM document_tags dt WHERE dt.document_id = d.id AND dt.tag_id = ?)');
+      where.add(
+        'EXISTS (SELECT 1 FROM document_tags dt WHERE dt.document_id = d.id AND dt.tag_id = ?)',
+      );
       args.add(tagId);
     }
     if (query != null && query.trim().isNotEmpty) {
@@ -163,8 +252,8 @@ class LibraryRepository {
     final orderBy = onlyTrash
         ? 'd.deleted_at DESC'
         : onlyRecent
-            ? 'd.last_opened_at DESC'
-            : 'd.is_pinned DESC, d.updated_at DESC';
+        ? 'd.last_opened_at DESC'
+        : 'd.is_pinned DESC, d.updated_at DESC';
 
     final rows = await db.rawQuery(
       'SELECT d.* FROM documents d WHERE ${where.join(' AND ')} ORDER BY $orderBy LIMIT ? OFFSET ?',
@@ -173,7 +262,12 @@ class LibraryRepository {
 
     final docs = <DocumentModel>[];
     for (final row in rows) {
-      final tagRows = await db.query('document_tags', columns: ['tag_id'], where: 'document_id = ?', whereArgs: [row['id']]);
+      final tagRows = await db.query(
+        'document_tags',
+        columns: ['tag_id'],
+        where: 'document_id = ?',
+        whereArgs: [row['id']],
+      );
       final tagIds = tagRows.map((r) => r['tag_id'] as String).toList();
       docs.add(_docFromRow(row, tagIds));
     }
@@ -194,11 +288,67 @@ class LibraryRepository {
   }) async {
     final db = await _db;
     final now = DateTime.now().millisecondsSinceEpoch;
-    final id = _uuid.v4();
-    final safeName = fileName.trim().isEmpty ? 'document_$id.pdf' : fileName.trim();
-    final storageKey = '${id}_${safeName.replaceAll(RegExp(r'[^a-zA-Z0-9._-]'), '_')}';
-    final localPath = await LocalFileStorage.saveBytes(storageKey, bytes);
     final checksum = sha256.convert(bytes).toString();
+    final duplicates = await db.query(
+      'documents',
+      where: 'user_id = ? AND checksum = ?',
+      whereArgs: [userId, checksum],
+      limit: 1,
+    );
+    if (duplicates.isNotEmpty) {
+      final row = duplicates.first;
+      final tags = await db.query(
+        'document_tags',
+        columns: ['tag_id'],
+        where: 'document_id = ?',
+        whereArgs: [row['id']],
+      );
+      final existing = _docFromRow(
+        row,
+        tags.map((tag) => tag['tag_id'] as String).toList(),
+      );
+      final storageKey = existing.storageKey.isEmpty
+          ? '${existing.id}_${existing.fileName.replaceAll(RegExp(r'[^a-zA-Z0-9._-]'), '_')}'
+          : existing.storageKey;
+      final storedBytes = await LocalFileStorage.readBytes(
+        storageKey,
+        localPath: existing.localPath,
+      );
+      if (storedBytes == null) {
+        final localPath = await LocalFileStorage.saveBytes(storageKey, bytes);
+        await db.update(
+          'documents',
+          {
+            'storage_key': storageKey,
+            'local_path': localPath,
+            'file_size': bytes.length,
+          },
+          where: 'id = ?',
+          whereArgs: [existing.id],
+        );
+      }
+      if (extractedText != null && extractedText.trim().isNotEmpty) {
+        await updateDocumentTextIndex(existing.id, extractedText);
+      }
+      final repairedRow = await db.query(
+        'documents',
+        where: 'id = ?',
+        whereArgs: [existing.id],
+        limit: 1,
+      );
+      return _docFromRow(
+        repairedRow.first,
+        tags.map((tag) => tag['tag_id'] as String).toList(),
+      );
+    }
+
+    final id = _uuid.v4();
+    final safeName = fileName.trim().isEmpty
+        ? 'document_$id.pdf'
+        : fileName.trim();
+    final storageKey =
+        '${id}_${safeName.replaceAll(RegExp(r'[^a-zA-Z0-9._-]'), '_')}';
+    final localPath = await LocalFileStorage.saveBytes(storageKey, bytes);
     final docTitle = (title != null && title.trim().isNotEmpty)
         ? title.trim()
         : safeName.replaceAll(RegExp(r'\.pdf$', caseSensitive: false), '');
@@ -263,32 +413,44 @@ class LibraryRepository {
     return doc;
   }
 
-  Future<void> updateDocumentTextIndex(String docId, String text, {String? ocrLanguage}) async {
+  Future<void> updateDocumentTextIndex(
+    String docId,
+    String text, {
+    String? ocrLanguage,
+  }) async {
     final db = await _db;
-    await db.insert(
-      'document_text_index',
-      {
-        'document_id': docId,
-        'extracted_text': text,
-        'ocr_language': ocrLanguage,
-        'updated_at': DateTime.now().millisecondsSinceEpoch,
-      },
-      conflictAlgorithm: ConflictAlgorithm.replace,
-    );
+    await db.insert('document_text_index', {
+      'document_id': docId,
+      'extracted_text': text,
+      'ocr_language': ocrLanguage,
+      'updated_at': DateTime.now().millisecondsSinceEpoch,
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
   }
 
   Future<String> getDocumentTextIndex(String docId) async {
     final db = await _db;
-    final rows = await db.query('document_text_index', where: 'document_id = ?', whereArgs: [docId], limit: 1);
+    final rows = await db.query(
+      'document_text_index',
+      where: 'document_id = ?',
+      whereArgs: [docId],
+      limit: 1,
+    );
     if (rows.isEmpty) return '';
     return rows.first['extracted_text'] as String? ?? '';
   }
 
-  Future<void> updateDocument(DocumentModel doc, {bool queueSync = true}) async {
+  Future<void> updateDocument(
+    DocumentModel doc, {
+    bool queueSync = true,
+  }) async {
     final db = await _db;
     final now = DateTime.now().millisecondsSinceEpoch;
     final nextVer = doc.version + 1;
-    final updated = doc.copyWith(updatedAt: now, version: nextVer, syncStatus: 'PENDING');
+    final updated = doc.copyWith(
+      updatedAt: now,
+      version: nextVer,
+      syncStatus: 'PENDING',
+    );
     await db.update(
       'documents',
       {
@@ -319,7 +481,14 @@ class LibraryRepository {
       whereArgs: [doc.id],
     );
     if (queueSync) {
-      await _enqueueOutbox(doc.userId, 'document', doc.id, 'UPSERT', updated.toSyncJson(), doc.version);
+      await _enqueueOutbox(
+        doc.userId,
+        'document',
+        doc.id,
+        'UPSERT',
+        updated.toSyncJson(),
+        doc.version,
+      );
     }
   }
 
@@ -327,9 +496,19 @@ class LibraryRepository {
     final db = await _db;
     final now = DateTime.now().millisecondsSinceEpoch;
     final safePage = page.clamp(1, doc.pageCount);
-    final progress = doc.pageCount > 0 ? (safePage / doc.pageCount).clamp(0.0, 1.0) : 0.0;
-    final existing = await db.query('documents', columns: ['version'], where: 'id = ?', whereArgs: [doc.id], limit: 1);
-    final prevVer = existing.isNotEmpty ? ((existing.first['version'] as int?) ?? doc.version) : doc.version;
+    final progress = doc.pageCount > 0
+        ? (safePage / doc.pageCount).clamp(0.0, 1.0)
+        : 0.0;
+    final existing = await db.query(
+      'documents',
+      columns: ['version'],
+      where: 'id = ?',
+      whereArgs: [doc.id],
+      limit: 1,
+    );
+    final prevVer = existing.isNotEmpty
+        ? ((existing.first['version'] as int?) ?? doc.version)
+        : doc.version;
     final nextVer = prevVer + 1;
     await db.update(
       'documents',
@@ -352,12 +531,24 @@ class LibraryRepository {
       version: nextVer,
       syncStatus: 'PENDING',
     );
-    await _enqueueOutbox(doc.userId, 'document', doc.id, 'UPSERT', updated.toSyncJson(), prevVer);
+    await _enqueueOutbox(
+      doc.userId,
+      'document',
+      doc.id,
+      'UPSERT',
+      updated.toSyncJson(),
+      prevVer,
+    );
   }
 
   Future<void> clearRecentHistory(String userId) async {
     final db = await _db;
-    await db.update('documents', {'last_opened_at': null}, where: 'user_id = ?', whereArgs: [userId]);
+    await db.update(
+      'documents',
+      {'last_opened_at': null},
+      where: 'user_id = ?',
+      whereArgs: [userId],
+    );
   }
 
   Future<void> softDeleteDocument(DocumentModel doc) async {
@@ -371,9 +562,15 @@ class LibraryRepository {
 
   Future<void> permanentDeleteDocument(DocumentModel doc) async {
     final db = await _db;
-    await LocalFileStorage.deleteBytes(doc.storageKey, localPath: doc.localPath);
+    await LocalFileStorage.deleteBytes(
+      doc.storageKey,
+      localPath: doc.localPath,
+    );
     await db.delete('documents', where: 'id = ?', whereArgs: [doc.id]);
-    await _enqueueOutbox(doc.userId, 'document', doc.id, 'DELETE', {'id': doc.id, 'deletedAt': DateTime.now().millisecondsSinceEpoch}, doc.version);
+    await _enqueueOutbox(doc.userId, 'document', doc.id, 'DELETE', {
+      'id': doc.id,
+      'deletedAt': DateTime.now().millisecondsSinceEpoch,
+    }, doc.version);
   }
 
   Future<void> emptyTrash(String userId) async {
@@ -386,7 +583,12 @@ class LibraryRepository {
   // --- Tags ---
   Future<List<TagModel>> listTags(String userId) async {
     final db = await _db;
-    final rows = await db.query('tags', where: 'user_id = ? AND deleted_at IS NULL', whereArgs: [userId], orderBy: 'name ASC');
+    final rows = await db.query(
+      'tags',
+      where: 'user_id = ? AND deleted_at IS NULL',
+      whereArgs: [userId],
+      orderBy: 'name ASC',
+    );
     return rows.map(_tagFromRow).toList();
   }
 
@@ -402,7 +604,12 @@ class LibraryRepository {
     final cleanName = name.trim();
     final cleanCat = category.trim().isEmpty ? 'General' : category.trim();
     if (id != null) {
-      final existing = await db.query('tags', where: 'id = ? AND user_id = ?', whereArgs: [id, userId], limit: 1);
+      final existing = await db.query(
+        'tags',
+        where: 'id = ? AND user_id = ?',
+        whereArgs: [id, userId],
+        limit: 1,
+      );
       if (existing.isNotEmpty) {
         final prevVer = (existing.first['version'] as int?) ?? 1;
         final nextVer = prevVer + 1;
@@ -419,8 +626,17 @@ class LibraryRepository {
           where: 'id = ?',
           whereArgs: [id],
         );
-        final updated = _tagFromRow((await db.query('tags', where: 'id = ?', whereArgs: [id])).first);
-        await _enqueueOutbox(userId, 'tag', id, 'UPSERT', updated.toSyncJson(), prevVer);
+        final updated = _tagFromRow(
+          (await db.query('tags', where: 'id = ?', whereArgs: [id])).first,
+        );
+        await _enqueueOutbox(
+          userId,
+          'tag',
+          id,
+          'UPSERT',
+          updated.toSyncJson(),
+          prevVer,
+        );
         return updated;
       }
     }
@@ -435,53 +651,74 @@ class LibraryRepository {
       createdAt: now,
       updatedAt: now,
     );
-    await db.insert(
-      'tags',
-      {
-        'id': tag.id,
-        'user_id': userId,
-        'name': tag.name,
-        'category': tag.category,
-        'color': tag.color,
-        'created_at': now,
-        'updated_at': now,
-        'version': 1,
-        'sync_status': 'PENDING',
-      },
-      conflictAlgorithm: ConflictAlgorithm.replace,
-    );
+    await db.insert('tags', {
+      'id': tag.id,
+      'user_id': userId,
+      'name': tag.name,
+      'category': tag.category,
+      'color': tag.color,
+      'created_at': now,
+      'updated_at': now,
+      'version': 1,
+      'sync_status': 'PENDING',
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
     await _enqueueOutbox(userId, 'tag', tagId, 'UPSERT', tag.toSyncJson(), 0);
     return tag;
   }
 
   Future<void> deleteTag(String userId, String tagId) async {
     final db = await _db;
-    final existing = await db.query('tags', columns: ['version'], where: 'id = ? AND user_id = ?', whereArgs: [tagId, userId], limit: 1);
+    final existing = await db.query(
+      'tags',
+      columns: ['version'],
+      where: 'id = ? AND user_id = ?',
+      whereArgs: [tagId, userId],
+      limit: 1,
+    );
     if (existing.isEmpty) return;
     final prevVer = (existing.first['version'] as int?) ?? 1;
     final now = DateTime.now().millisecondsSinceEpoch;
     await db.delete('document_tags', where: 'tag_id = ?', whereArgs: [tagId]);
     await db.update(
       'tags',
-      {'deleted_at': now, 'updated_at': now, 'version': prevVer + 1, 'sync_status': 'PENDING'},
+      {
+        'deleted_at': now,
+        'updated_at': now,
+        'version': prevVer + 1,
+        'sync_status': 'PENDING',
+      },
       where: 'id = ? AND user_id = ?',
       whereArgs: [tagId, userId],
     );
-    await _enqueueOutbox(userId, 'tag', tagId, 'DELETE', {'id': tagId, 'deletedAt': now}, prevVer);
+    await _enqueueOutbox(userId, 'tag', tagId, 'DELETE', {
+      'id': tagId,
+      'deletedAt': now,
+    }, prevVer);
   }
 
   Future<void> setDocumentTags(DocumentModel doc, List<String> tagIds) async {
     final db = await _db;
     final now = DateTime.now().millisecondsSinceEpoch;
-    await db.delete('document_tags', where: 'document_id = ?', whereArgs: [doc.id]);
+    await db.delete(
+      'document_tags',
+      where: 'document_id = ?',
+      whereArgs: [doc.id],
+    );
     for (final t in tagIds) {
-      await db.insert('document_tags', {'document_id': doc.id, 'tag_id': t, 'created_at': now});
+      await db.insert('document_tags', {
+        'document_id': doc.id,
+        'tag_id': t,
+        'created_at': now,
+      });
     }
     await updateDocument(doc.copyWith(tagIds: tagIds));
   }
 
   // --- Bookmarks ---
-  Future<List<BookmarkModel>> listBookmarks(String userId, String documentId) async {
+  Future<List<BookmarkModel>> listBookmarks(
+    String userId,
+    String documentId,
+  ) async {
     final db = await _db;
     final rows = await db.query(
       'bookmarks',
@@ -530,22 +767,40 @@ class LibraryRepository {
 
   Future<void> deleteBookmark(String userId, String bookmarkId) async {
     final db = await _db;
-    final existing = await db.query('bookmarks', columns: ['version', 'document_id'], where: 'id = ? AND user_id = ?', whereArgs: [bookmarkId, userId], limit: 1);
+    final existing = await db.query(
+      'bookmarks',
+      columns: ['version', 'document_id'],
+      where: 'id = ? AND user_id = ?',
+      whereArgs: [bookmarkId, userId],
+      limit: 1,
+    );
     if (existing.isEmpty) return;
     final prevVer = (existing.first['version'] as int?) ?? 1;
     final docId = existing.first['document_id'] as String?;
     final now = DateTime.now().millisecondsSinceEpoch;
     await db.update(
       'bookmarks',
-      {'deleted_at': now, 'updated_at': now, 'version': prevVer + 1, 'sync_status': 'PENDING'},
+      {
+        'deleted_at': now,
+        'updated_at': now,
+        'version': prevVer + 1,
+        'sync_status': 'PENDING',
+      },
       where: 'id = ? AND user_id = ?',
       whereArgs: [bookmarkId, userId],
     );
-    await _enqueueOutbox(userId, 'bookmark', bookmarkId, 'DELETE', {'id': bookmarkId, 'documentId': docId, 'deletedAt': now}, prevVer);
+    await _enqueueOutbox(userId, 'bookmark', bookmarkId, 'DELETE', {
+      'id': bookmarkId,
+      'documentId': docId,
+      'deletedAt': now,
+    }, prevVer);
   }
 
   // --- Annotations ---
-  Future<List<AnnotationModel>> listAnnotations(String userId, String documentId) async {
+  Future<List<AnnotationModel>> listAnnotations(
+    String userId,
+    String documentId,
+  ) async {
     final db = await _db;
     final rows = await db.query(
       'annotations',
@@ -572,8 +827,14 @@ class LibraryRepository {
     final db = await _db;
     final now = DateTime.now().millisecondsSinceEpoch;
     if (id != null) {
-      final existing = await db.query('annotations', where: 'id = ? AND user_id = ?', whereArgs: [id, userId], limit: 1);
+      final existing = await db.query(
+        'annotations',
+        where: 'id = ? AND user_id = ? AND deleted_at IS NULL',
+        whereArgs: [id, userId],
+        limit: 1,
+      );
       if (existing.isNotEmpty) {
+        final before = existing.first;
         final prevVer = (existing.first['version'] as int?) ?? 1;
         final nextVer = prevVer + 1;
         await db.update(
@@ -594,8 +855,27 @@ class LibraryRepository {
           where: 'id = ?',
           whereArgs: [id],
         );
-        final updated = _annotationFromRow((await db.query('annotations', where: 'id = ?', whereArgs: [id])).first);
-        await _enqueueOutbox(userId, 'annotation', id, 'UPSERT', updated.toSyncJson(), prevVer);
+        final updated = _annotationFromRow(
+          (await db.query(
+            'annotations',
+            where: 'id = ?',
+            whereArgs: [id],
+          )).first,
+        );
+        await _enqueueOutbox(
+          userId,
+          'annotation',
+          id,
+          'UPSERT',
+          updated.toSyncJson(),
+          prevVer,
+        );
+        final after = (await db.query(
+          'annotations',
+          where: 'id = ?',
+          whereArgs: [id],
+        )).first;
+        await _recordAnnotationHistory(userId, documentId, before, after);
         return updated;
       }
     }
@@ -616,49 +896,276 @@ class LibraryRepository {
       createdAt: now,
       updatedAt: now,
     );
-    await db.insert(
-      'annotations',
-      {
-        'id': annId,
-        'user_id': userId,
-        'document_id': documentId,
-        'page_number': pageNumber,
-        'type': type,
-        'color': color,
-        'stroke_width': strokeWidth,
-        'bounds_json': boundsJson,
-        'points_json': pointsJson,
-        'content': content,
-        'author': author,
-        'created_at': now,
-        'updated_at': now,
-        'version': 1,
-        'sync_status': 'PENDING',
-      },
-      conflictAlgorithm: ConflictAlgorithm.replace,
+    await db.insert('annotations', {
+      'id': annId,
+      'user_id': userId,
+      'document_id': documentId,
+      'page_number': pageNumber,
+      'type': type,
+      'color': color,
+      'stroke_width': strokeWidth,
+      'bounds_json': boundsJson,
+      'points_json': pointsJson,
+      'content': content,
+      'author': author,
+      'created_at': now,
+      'updated_at': now,
+      'version': 1,
+      'sync_status': 'PENDING',
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
+    await _enqueueOutbox(
+      userId,
+      'annotation',
+      annId,
+      'UPSERT',
+      ann.toSyncJson(),
+      0,
     );
-    await _enqueueOutbox(userId, 'annotation', annId, 'UPSERT', ann.toSyncJson(), 0);
+    final after = (await db.query(
+      'annotations',
+      where: 'id = ?',
+      whereArgs: [annId],
+    )).first;
+    await _recordAnnotationHistory(userId, documentId, null, after);
     return ann;
   }
 
   Future<void> deleteAnnotation(String userId, String annotationId) async {
     final db = await _db;
-    final existing = await db.query('annotations', columns: ['version', 'document_id'], where: 'id = ? AND user_id = ?', whereArgs: [annotationId, userId], limit: 1);
+    final existing = await db.query(
+      'annotations',
+      where: 'id = ? AND user_id = ? AND deleted_at IS NULL',
+      whereArgs: [annotationId, userId],
+      limit: 1,
+    );
     if (existing.isEmpty) return;
-    final prevVer = (existing.first['version'] as int?) ?? 1;
-    final docId = existing.first['document_id'] as String?;
+    final before = existing.first;
+    final prevVer = (before['version'] as int?) ?? 1;
+    final docId = before['document_id'] as String;
     final now = DateTime.now().millisecondsSinceEpoch;
     await db.update(
       'annotations',
-      {'deleted_at': now, 'updated_at': now, 'version': prevVer + 1, 'sync_status': 'PENDING'},
+      {
+        'deleted_at': now,
+        'updated_at': now,
+        'version': prevVer + 1,
+        'sync_status': 'PENDING',
+      },
       where: 'id = ? AND user_id = ?',
       whereArgs: [annotationId, userId],
     );
-    await _enqueueOutbox(userId, 'annotation', annotationId, 'DELETE', {'id': annotationId, 'documentId': docId, 'deletedAt': now}, prevVer);
+    await _enqueueOutbox(userId, 'annotation', annotationId, 'DELETE', {
+      'id': annotationId,
+      'documentId': docId,
+      'deletedAt': now,
+    }, prevVer);
+    await _recordAnnotationHistory(userId, docId, before, null);
+  }
+
+  Future<bool> undoAnnotation(String userId, String documentId) async {
+    final db = await _db;
+    final rows = await db.query(
+      'annotation_history',
+      where: 'user_id = ? AND document_id = ? AND is_undone = 0',
+      whereArgs: [userId, documentId],
+      orderBy: 'id DESC',
+      limit: 1,
+    );
+    if (rows.isEmpty) return false;
+    final action = rows.first;
+    await _restoreAnnotationSnapshot(
+      userId,
+      action['before_json'] as String?,
+      action['after_json'] as String?,
+    );
+    await db.update(
+      'annotation_history',
+      {'is_undone': 1},
+      where: 'id = ?',
+      whereArgs: [action['id']],
+    );
+    return true;
+  }
+
+  Future<bool> redoAnnotation(String userId, String documentId) async {
+    final db = await _db;
+    final rows = await db.query(
+      'annotation_history',
+      where: 'user_id = ? AND document_id = ? AND is_undone = 1',
+      whereArgs: [userId, documentId],
+      orderBy: 'id ASC',
+      limit: 1,
+    );
+    if (rows.isEmpty) return false;
+    final action = rows.first;
+    await _restoreAnnotationSnapshot(
+      userId,
+      action['after_json'] as String?,
+      action['before_json'] as String?,
+    );
+    await db.update(
+      'annotation_history',
+      {'is_undone': 0},
+      where: 'id = ?',
+      whereArgs: [action['id']],
+    );
+    return true;
+  }
+
+  Future<void> _recordAnnotationHistory(
+    String userId,
+    String documentId,
+    Map<String, dynamic>? before,
+    Map<String, dynamic>? after,
+  ) async {
+    final db = await _db;
+    await db.delete(
+      'annotation_history',
+      where: 'user_id = ? AND document_id = ? AND is_undone = 1',
+      whereArgs: [userId, documentId],
+    );
+    await db.insert('annotation_history', {
+      'user_id': userId,
+      'document_id': documentId,
+      'before_json': before == null ? null : jsonEncode(before),
+      'after_json': after == null ? null : jsonEncode(after),
+      'is_undone': 0,
+      'created_at': DateTime.now().millisecondsSinceEpoch,
+    });
+  }
+
+  Future<void> _restoreAnnotationSnapshot(
+    String userId,
+    String? snapshotJson,
+    String? currentSnapshotJson,
+  ) async {
+    final db = await _db;
+    final current = currentSnapshotJson == null
+        ? null
+        : Map<String, dynamic>.from(jsonDecode(currentSnapshotJson) as Map);
+    final snapshot = snapshotJson == null
+        ? null
+        : Map<String, dynamic>.from(jsonDecode(snapshotJson) as Map);
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final annotationId = (snapshot ?? current)?['id'] as String;
+    final currentRows = await db.query(
+      'annotations',
+      columns: ['version'],
+      where: 'id = ? AND user_id = ?',
+      whereArgs: [annotationId, userId],
+      limit: 1,
+    );
+    final currentVersion = currentRows.isEmpty
+        ? ((current?['version'] as int?) ?? 1)
+        : ((currentRows.first['version'] as int?) ?? 1);
+
+    if (snapshot == null) {
+      await db.update(
+        'annotations',
+        {
+          'deleted_at': now,
+          'updated_at': now,
+          'version': currentVersion + 1,
+          'sync_status': 'PENDING',
+        },
+        where: 'id = ? AND user_id = ?',
+        whereArgs: [annotationId, userId],
+      );
+      final documentId = current?['document_id'] as String;
+      await _enqueueOutbox(userId, 'annotation', annotationId, 'DELETE', {
+        'id': annotationId,
+        'documentId': documentId,
+        'deletedAt': now,
+      }, currentVersion);
+      return;
+    }
+
+    snapshot['updated_at'] = now;
+    snapshot['version'] = currentVersion + 1;
+    snapshot['sync_status'] = 'PENDING';
+    await db.insert(
+      'annotations',
+      snapshot,
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+    final restored = _annotationFromRow(snapshot);
+    await _enqueueOutbox(
+      userId,
+      'annotation',
+      annotationId,
+      'UPSERT',
+      restored.toSyncJson(),
+      currentVersion,
+    );
+  }
+
+  Future<List<NoteModel>> listNotes(String userId) async {
+    final db = await _db;
+    final rows = await db.query(
+      'notes',
+      where: 'user_id = ? AND deleted_at IS NULL',
+      whereArgs: [userId],
+      orderBy: 'updated_at DESC',
+    );
+    return rows.map(_noteFromRow).toList();
+  }
+
+  Future<NoteModel> saveNote({
+    required String userId,
+    String? id,
+    required String title,
+    required String content,
+  }) async {
+    final db = await _db;
+    final cleanTitle = title.trim();
+    final cleanContent = content.trim();
+    if (cleanTitle.isEmpty || cleanContent.isEmpty) {
+      throw Exception('A note title and content are required.');
+    }
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final existing = id == null
+        ? const <Map<String, dynamic>>[]
+        : await db.query(
+            'notes',
+            where: 'id = ? AND user_id = ? AND deleted_at IS NULL',
+            whereArgs: [id, userId],
+            limit: 1,
+          );
+    final note = NoteModel(
+      id: existing.isEmpty ? (id ?? _uuid.v4()) : id!,
+      userId: userId,
+      title: cleanTitle,
+      content: cleanContent,
+      createdAt: existing.isEmpty ? now : existing.first['created_at'] as int,
+      updatedAt: now,
+    );
+    await db.insert('notes', {
+      'id': note.id,
+      'user_id': userId,
+      'title': note.title,
+      'content': note.content,
+      'created_at': note.createdAt,
+      'updated_at': now,
+      'deleted_at': null,
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
+    return note;
+  }
+
+  Future<void> deleteNote(String userId, String noteId) async {
+    final db = await _db;
+    await db.update(
+      'notes',
+      {'deleted_at': DateTime.now().millisecondsSinceEpoch},
+      where: 'id = ? AND user_id = ? AND deleted_at IS NULL',
+      whereArgs: [noteId, userId],
+    );
   }
 
   // --- Operation History ---
-  Future<List<OperationHistoryModel>> listOperations(String userId, {int limit = 100}) async {
+  Future<List<OperationHistoryModel>> listOperations(
+    String userId, {
+    int limit = 100,
+  }) async {
     final db = await _db;
     final rows = await db.query(
       'operation_history',
@@ -700,10 +1207,22 @@ class LibraryRepository {
   // --- Subscriptions (Free / Pro + Test Payment Flow + Data Preservation) ---
   Future<SubscriptionModel> getSubscription(String userId) async {
     final db = await _db;
-    final rows = await db.query('subscriptions', where: 'user_id = ?', whereArgs: [userId], limit: 1);
+    final rows = await db.query(
+      'subscriptions',
+      where: 'user_id = ?',
+      whereArgs: [userId],
+      limit: 1,
+    );
     final now = DateTime.now().millisecondsSinceEpoch;
     if (rows.isEmpty) {
-      final sub = SubscriptionModel(id: _uuid.v4(), userId: userId, plan: 'FREE', status: 'ACTIVE', startedAt: now, updatedAt: now);
+      final sub = SubscriptionModel(
+        id: _uuid.v4(),
+        userId: userId,
+        plan: 'FREE',
+        status: 'ACTIVE',
+        startedAt: now,
+        updatedAt: now,
+      );
       await db.insert('subscriptions', {
         'id': sub.id,
         'user_id': userId,
@@ -718,8 +1237,13 @@ class LibraryRepository {
     }
     final r = rows.first;
     final expiresAt = r['expires_at'] as int?;
-    if ((r['plan'] as String) == 'PRO' && expiresAt != null && expiresAt < now) {
-      return downgradeToFree(userId, reason: 'Pro subscription expired automatically');
+    if ((r['plan'] as String) == 'PRO' &&
+        expiresAt != null &&
+        expiresAt < now) {
+      return downgradeToFree(
+        userId,
+        reason: 'Pro subscription expired automatically',
+      );
     }
     return SubscriptionModel(
       id: r['id'] as String,
@@ -757,10 +1281,14 @@ class LibraryRepository {
         'note': 'Simulated test payment failure ($paymentMethod)',
         'created_at': now,
       });
-      throw Exception('Test payment declined ($paymentMethod). Plan unchanged.');
+      throw Exception(
+        'Test payment declined ($paymentMethod). Plan unchanged.',
+      );
     }
 
-    final expiresAt = DateTime.now().add(Duration(days: durationDays)).millisecondsSinceEpoch;
+    final expiresAt = DateTime.now()
+        .add(Duration(days: durationDays))
+        .millisecondsSinceEpoch;
     await db.update(
       'subscriptions',
       {
@@ -776,7 +1304,12 @@ class LibraryRepository {
       where: 'user_id = ?',
       whereArgs: [userId],
     );
-    await db.update('users', {'plan': 'PRO', 'updated_at': now}, where: 'id = ?', whereArgs: [userId]);
+    await db.update(
+      'users',
+      {'plan': 'PRO', 'updated_at': now},
+      where: 'id = ?',
+      whereArgs: [userId],
+    );
     await db.insert('subscription_history', {
       'id': _uuid.v4(),
       'user_id': userId,
@@ -792,10 +1325,20 @@ class LibraryRepository {
   }
 
   /// Downgrades plan to FREE while strictly preserving all documents, folders, bookmarks, notes, and annotations.
-  Future<SubscriptionModel> downgradeToFree(String userId, {String reason = 'Downgraded to Free (all user data preserved)'}) async {
+  Future<SubscriptionModel> downgradeToFree(
+    String userId, {
+    String reason = 'Downgraded to Free (all user data preserved)',
+  }) async {
     final db = await _db;
-    final current = await db.query('subscriptions', where: 'user_id = ?', whereArgs: [userId], limit: 1);
-    final fromPlan = current.isNotEmpty ? (current.first['plan'] as String) : 'FREE';
+    final current = await db.query(
+      'subscriptions',
+      where: 'user_id = ?',
+      whereArgs: [userId],
+      limit: 1,
+    );
+    final fromPlan = current.isNotEmpty
+        ? (current.first['plan'] as String)
+        : 'FREE';
     final now = DateTime.now().millisecondsSinceEpoch;
 
     await db.update(
@@ -809,7 +1352,12 @@ class LibraryRepository {
       where: 'user_id = ?',
       whereArgs: [userId],
     );
-    await db.update('users', {'plan': 'FREE', 'updated_at': now}, where: 'id = ?', whereArgs: [userId]);
+    await db.update(
+      'users',
+      {'plan': 'FREE', 'updated_at': now},
+      where: 'id = ?',
+      whereArgs: [userId],
+    );
     await db.insert('subscription_history', {
       'id': _uuid.v4(),
       'user_id': userId,
@@ -823,43 +1371,63 @@ class LibraryRepository {
     return getSubscription(userId);
   }
 
-  Future<List<SubscriptionHistoryModel>> listSubscriptionHistory(String userId) async {
+  Future<List<SubscriptionHistoryModel>> listSubscriptionHistory(
+    String userId,
+  ) async {
     final db = await _db;
-    final rows = await db.query('subscription_history', where: 'user_id = ?', whereArgs: [userId], orderBy: 'created_at DESC');
+    final rows = await db.query(
+      'subscription_history',
+      where: 'user_id = ?',
+      whereArgs: [userId],
+      orderBy: 'created_at DESC',
+    );
     return rows
-        .map((r) => SubscriptionHistoryModel(
-              id: r['id'] as String,
-              userId: userId,
-              fromPlan: r['from_plan'] as String,
-              toPlan: r['to_plan'] as String,
-              status: r['status'] as String,
-              paymentRef: r['payment_ref'] as String?,
-              amountCents: (r['amount_cents'] as int?) ?? 0,
-              note: r['note'] as String?,
-              createdAt: r['created_at'] as int,
-            ))
+        .map(
+          (r) => SubscriptionHistoryModel(
+            id: r['id'] as String,
+            userId: userId,
+            fromPlan: r['from_plan'] as String,
+            toPlan: r['to_plan'] as String,
+            status: r['status'] as String,
+            paymentRef: r['payment_ref'] as String?,
+            amountCents: (r['amount_cents'] as int?) ?? 0,
+            note: r['note'] as String?,
+            createdAt: r['created_at'] as int,
+          ),
+        )
         .toList();
   }
 
   // --- Pro Workspaces / Collaborations / Audit ---
   Future<List<WorkspaceModel>> listWorkspaces(String userId) async {
     final db = await _db;
-    final rows = await db.query('workspaces', where: 'owner_id = ? AND deleted_at IS NULL', whereArgs: [userId], orderBy: 'created_at DESC');
+    final rows = await db.query(
+      'workspaces',
+      where: 'owner_id = ? AND deleted_at IS NULL',
+      whereArgs: [userId],
+      orderBy: 'created_at DESC',
+    );
     return rows
-        .map((r) => WorkspaceModel(
-              id: r['id'] as String,
-              ownerId: userId,
-              name: r['name'] as String,
-              description: r['description'] as String?,
-              storageLimitMb: r['storage_limit_mb'] as int? ?? 10240,
-              storageUsedBytes: r['storage_used_bytes'] as int? ?? 0,
-              createdAt: r['created_at'] as int,
-              updatedAt: r['updated_at'] as int,
-            ))
+        .map(
+          (r) => WorkspaceModel(
+            id: r['id'] as String,
+            ownerId: userId,
+            name: r['name'] as String,
+            description: r['description'] as String?,
+            storageLimitMb: r['storage_limit_mb'] as int? ?? 10240,
+            storageUsedBytes: r['storage_used_bytes'] as int? ?? 0,
+            createdAt: r['created_at'] as int,
+            updatedAt: r['updated_at'] as int,
+          ),
+        )
         .toList();
   }
 
-  Future<void> createWorkspace(String userId, String name, String description) async {
+  Future<void> createWorkspace(
+    String userId,
+    String name,
+    String description,
+  ) async {
     final db = await _db;
     final now = DateTime.now().millisecondsSinceEpoch;
     await db.insert('workspaces', {
@@ -877,22 +1445,35 @@ class LibraryRepository {
 
   Future<List<CollaborationModel>> listCollaborations(String userId) async {
     final db = await _db;
-    final rows = await db.query('collaborations', where: 'owner_id = ? AND deleted_at IS NULL', whereArgs: [userId], orderBy: 'created_at DESC');
+    final rows = await db.query(
+      'collaborations',
+      where: 'owner_id = ? AND deleted_at IS NULL',
+      whereArgs: [userId],
+      orderBy: 'created_at DESC',
+    );
     return rows
-        .map((r) => CollaborationModel(
-              id: r['id'] as String,
-              workspaceId: r['workspace_id'] as String?,
-              documentId: r['document_id'] as String?,
-              ownerId: userId,
-              sharedWithUsername: r['shared_with_username'] as String,
-              permission: r['permission'] as String,
-              createdAt: r['created_at'] as int,
-              updatedAt: r['updated_at'] as int,
-            ))
+        .map(
+          (r) => CollaborationModel(
+            id: r['id'] as String,
+            workspaceId: r['workspace_id'] as String?,
+            documentId: r['document_id'] as String?,
+            ownerId: userId,
+            sharedWithUsername: r['shared_with_username'] as String,
+            permission: r['permission'] as String,
+            createdAt: r['created_at'] as int,
+            updatedAt: r['updated_at'] as int,
+          ),
+        )
         .toList();
   }
 
-  Future<void> addCollaboration(String userId, {String? documentId, String? workspaceId, required String username, required String permission}) async {
+  Future<void> addCollaboration(
+    String userId, {
+    String? documentId,
+    String? workspaceId,
+    required String username,
+    required String permission,
+  }) async {
     final db = await _db;
     final now = DateTime.now().millisecondsSinceEpoch;
     await db.insert('collaborations', {
@@ -910,10 +1491,22 @@ class LibraryRepository {
 
   Future<void> revokeCollaboration(String id) async {
     final db = await _db;
-    await db.update('collaborations', {'deleted_at': DateTime.now().millisecondsSinceEpoch}, where: 'id = ?', whereArgs: [id]);
+    await db.update(
+      'collaborations',
+      {'deleted_at': DateTime.now().millisecondsSinceEpoch},
+      where: 'id = ?',
+      whereArgs: [id],
+    );
   }
 
-  Future<void> recordAudit(String userId, String actor, String action, String targetType, String? targetId, String details) async {
+  Future<void> recordAudit(
+    String userId,
+    String actor,
+    String action,
+    String targetType,
+    String? targetId,
+    String details,
+  ) async {
     final db = await _db;
     await db.insert('audit_logs', {
       'id': _uuid.v4(),
@@ -929,7 +1522,13 @@ class LibraryRepository {
 
   Future<List<Map<String, dynamic>>> listAuditLogs(String userId) async {
     final db = await _db;
-    return db.query('audit_logs', where: 'user_id = ?', whereArgs: [userId], orderBy: 'created_at DESC', limit: 100);
+    return db.query(
+      'audit_logs',
+      where: 'user_id = ?',
+      whereArgs: [userId],
+      orderBy: 'created_at DESC',
+      limit: 100,
+    );
   }
 
   // --- Sync Outbox & Remote Merge ---
@@ -954,7 +1553,11 @@ class LibraryRepository {
     final preservedBaseVersion = existing.isNotEmpty
         ? ((existing.first['base_version'] as int?) ?? baseVersion)
         : baseVersion;
-    await db.delete('sync_outbox', where: 'user_id = ? AND entity_type = ? AND entity_id = ?', whereArgs: [userId, entityType, entityId]);
+    await db.delete(
+      'sync_outbox',
+      where: 'user_id = ? AND entity_type = ? AND entity_id = ?',
+      whereArgs: [userId, entityType, entityId],
+    );
     await db.insert('sync_outbox', {
       'id': _uuid.v4(),
       'user_id': userId,
@@ -971,13 +1574,21 @@ class LibraryRepository {
 
   Future<List<Map<String, dynamic>>> pendingOutbox(String userId) async {
     final db = await _db;
-    return db.query('sync_outbox', where: 'user_id = ?', whereArgs: [userId], orderBy: 'created_at ASC');
+    return db.query(
+      'sync_outbox',
+      where: 'user_id = ?',
+      whereArgs: [userId],
+      orderBy: 'created_at ASC',
+    );
   }
 
   Future<int> pendingOutboxCount(String userId) async {
     final db = await _db;
     return Sqflite.firstIntValue(
-          await db.rawQuery('SELECT COUNT(*) FROM sync_outbox WHERE user_id = ?', [userId]),
+          await db.rawQuery(
+            'SELECT COUNT(*) FROM sync_outbox WHERE user_id = ?',
+            [userId],
+          ),
         ) ??
         0;
   }
@@ -987,9 +1598,17 @@ class LibraryRepository {
     final db = await _db;
     final placeholders = List.filled(entityIds.length, '?').join(',');
     if (userId != null) {
-      await db.delete('sync_outbox', where: 'user_id = ? AND entity_id IN ($placeholders)', whereArgs: [userId, ...entityIds]);
+      await db.delete(
+        'sync_outbox',
+        where: 'user_id = ? AND entity_id IN ($placeholders)',
+        whereArgs: [userId, ...entityIds],
+      );
     } else {
-      await db.delete('sync_outbox', where: 'entity_id IN ($placeholders)', whereArgs: entityIds);
+      await db.delete(
+        'sync_outbox',
+        where: 'entity_id IN ($placeholders)',
+        whereArgs: entityIds,
+      );
     }
   }
 
@@ -1001,105 +1620,111 @@ class LibraryRepository {
     );
   }
 
-  Future<void> applyRemotePull(String userId, Map<String, dynamic> pullData) async {
+  Future<void> applyRemotePull(
+    String userId,
+    Map<String, dynamic> pullData,
+  ) async {
     final db = await _db;
-    final pendingRows = await db.query('sync_outbox', columns: ['entity_type', 'entity_id'], where: 'user_id = ?', whereArgs: [userId]);
-    final pendingKeys = pendingRows.map((r) => '${r['entity_type']}:${r['entity_id']}').toSet();
+    final pendingRows = await db.query(
+      'sync_outbox',
+      columns: ['entity_type', 'entity_id'],
+      where: 'user_id = ?',
+      whereArgs: [userId],
+    );
+    final pendingKeys = pendingRows
+        .map((r) => '${r['entity_type']}:${r['entity_id']}')
+        .toSet();
 
     final folders = (pullData['folders'] as List<dynamic>?) ?? const [];
     for (final raw in folders) {
       final f = raw as Map<String, dynamic>;
       if (pendingKeys.contains('folder:${f['id']}')) continue;
-      await db.insert(
-        'folders',
-        {
-          'id': f['id'],
-          'user_id': userId,
-          'parent_id': f['parentId'],
-          'name': f['name'],
-          'color': f['color'] ?? 0xFF2563EB,
-          'created_at': f['createdAt'],
-          'updated_at': f['updatedAt'],
-          'deleted_at': f['deletedAt'],
-          'version': f['version'] ?? 1,
-          'sync_status': 'SYNCED',
-        },
-        conflictAlgorithm: ConflictAlgorithm.replace,
-      );
+      await db.insert('folders', {
+        'id': f['id'],
+        'user_id': userId,
+        'parent_id': f['parentId'],
+        'name': f['name'],
+        'color': f['color'] ?? 0xFF2563EB,
+        'created_at': f['createdAt'],
+        'updated_at': f['updatedAt'],
+        'deleted_at': f['deletedAt'],
+        'version': f['version'] ?? 1,
+        'sync_status': 'SYNCED',
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
     }
 
     final tags = (pullData['tags'] as List<dynamic>?) ?? const [];
     for (final raw in tags) {
       final t = raw as Map<String, dynamic>;
       if (pendingKeys.contains('tag:${t['id']}')) continue;
-      await db.insert(
-        'tags',
-        {
-          'id': t['id'],
-          'user_id': userId,
-          'name': t['name'],
-          'category': t['category'] ?? 'General',
-          'color': t['color'] ?? 0xFF2563EB,
-          'created_at': t['createdAt'],
-          'updated_at': t['updatedAt'],
-          'deleted_at': t['deletedAt'],
-          'version': t['version'] ?? 1,
-          'sync_status': 'SYNCED',
-        },
-        conflictAlgorithm: ConflictAlgorithm.replace,
-      );
+      await db.insert('tags', {
+        'id': t['id'],
+        'user_id': userId,
+        'name': t['name'],
+        'category': t['category'] ?? 'General',
+        'color': t['color'] ?? 0xFF2563EB,
+        'created_at': t['createdAt'],
+        'updated_at': t['updatedAt'],
+        'deleted_at': t['deletedAt'],
+        'version': t['version'] ?? 1,
+        'sync_status': 'SYNCED',
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
     }
 
     final docs = (pullData['documents'] as List<dynamic>?) ?? const [];
     for (final raw in docs) {
       final d = raw as Map<String, dynamic>;
       if (pendingKeys.contains('document:${d['id']}')) continue;
-      final existing = await db.query('documents', columns: ['local_path'], where: 'id = ?', whereArgs: [d['id']], limit: 1);
-      final localPath = existing.isNotEmpty ? existing.first['local_path'] as String? : null;
-      await db.insert(
+      final existing = await db.query(
         'documents',
-        {
-          'id': d['id'],
-          'user_id': userId,
-          'folder_id': d['folderId'],
-          'title': d['title'],
-          'file_name': d['fileName'],
-          'local_path': localPath,
-          'storage_key': d['storageKey'] ?? '${d['id']}.pdf',
-          'file_size': d['fileSize'] ?? 0,
-          'page_count': d['pageCount'] ?? 1,
-          'checksum': d['checksum'],
-          'is_favorite': d['favorite'] == true ? 1 : 0,
-          'is_pinned': d['pinned'] == true ? 1 : 0,
-          'last_page': d['lastPage'] ?? 1,
-          'reading_progress': d['readingProgress'] ?? 0.0,
-          'last_opened_at': d['lastOpenedAt'],
-          'is_encrypted': d['encrypted'] == true ? 1 : 0,
-          'has_password': d['hasPassword'] == true ? 1 : 0,
-          'password_hint': d['passwordHint'],
-          'permissions_json': d['permissionsJson'],
-          'cloud_backed_up': d['cloudBackedUp'] == true ? 1 : 0,
-          'cloud_object_key': d['cloudObjectKey'],
-          'created_at': d['createdAt'],
-          'updated_at': d['updatedAt'],
-          'deleted_at': d['deletedAt'],
-          'version': d['version'] ?? 1,
-          'sync_status': 'SYNCED',
-        },
-        conflictAlgorithm: ConflictAlgorithm.replace,
+        columns: ['local_path'],
+        where: 'id = ?',
+        whereArgs: [d['id']],
+        limit: 1,
       );
+      final localPath = existing.isNotEmpty
+          ? existing.first['local_path'] as String?
+          : null;
+      await db.insert('documents', {
+        'id': d['id'],
+        'user_id': userId,
+        'folder_id': d['folderId'],
+        'title': d['title'],
+        'file_name': d['fileName'],
+        'local_path': localPath,
+        'storage_key': d['storageKey'] ?? '${d['id']}.pdf',
+        'file_size': d['fileSize'] ?? 0,
+        'page_count': d['pageCount'] ?? 1,
+        'checksum': d['checksum'],
+        'is_favorite': d['favorite'] == true ? 1 : 0,
+        'is_pinned': d['pinned'] == true ? 1 : 0,
+        'last_page': d['lastPage'] ?? 1,
+        'reading_progress': d['readingProgress'] ?? 0.0,
+        'last_opened_at': d['lastOpenedAt'],
+        'is_encrypted': d['encrypted'] == true ? 1 : 0,
+        'has_password': d['hasPassword'] == true ? 1 : 0,
+        'password_hint': d['passwordHint'],
+        'permissions_json': d['permissionsJson'],
+        'cloud_backed_up': d['cloudBackedUp'] == true ? 1 : 0,
+        'cloud_object_key': d['cloudObjectKey'],
+        'created_at': d['createdAt'],
+        'updated_at': d['updatedAt'],
+        'deleted_at': d['deletedAt'],
+        'version': d['version'] ?? 1,
+        'sync_status': 'SYNCED',
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
       final tagIds = (d['tagIds'] as List<dynamic>?) ?? const [];
-      await db.delete('document_tags', where: 'document_id = ?', whereArgs: [d['id']]);
+      await db.delete(
+        'document_tags',
+        where: 'document_id = ?',
+        whereArgs: [d['id']],
+      );
       for (final tid in tagIds) {
-        await db.insert(
-          'document_tags',
-          {
-            'document_id': d['id'],
-            'tag_id': tid,
-            'created_at': d['updatedAt'],
-          },
-          conflictAlgorithm: ConflictAlgorithm.replace,
-        );
+        await db.insert('document_tags', {
+          'document_id': d['id'],
+          'tag_id': tid,
+          'created_at': d['updatedAt'],
+        }, conflictAlgorithm: ConflictAlgorithm.replace);
       }
     }
 
@@ -1107,68 +1732,61 @@ class LibraryRepository {
     for (final raw in bookmarks) {
       final b = raw as Map<String, dynamic>;
       if (pendingKeys.contains('bookmark:${b['id']}')) continue;
-      await db.insert(
-        'bookmarks',
-        {
-          'id': b['id'],
-          'user_id': userId,
-          'document_id': b['documentId'],
-          'page_number': b['pageNumber'],
-          'title': b['title'],
-          'note': b['note'],
-          'created_at': b['createdAt'],
-          'updated_at': b['updatedAt'],
-          'deleted_at': b['deletedAt'],
-          'version': b['version'] ?? 1,
-          'sync_status': 'SYNCED',
-        },
-        conflictAlgorithm: ConflictAlgorithm.replace,
-      );
+      await db.insert('bookmarks', {
+        'id': b['id'],
+        'user_id': userId,
+        'document_id': b['documentId'],
+        'page_number': b['pageNumber'],
+        'title': b['title'],
+        'note': b['note'],
+        'created_at': b['createdAt'],
+        'updated_at': b['updatedAt'],
+        'deleted_at': b['deletedAt'],
+        'version': b['version'] ?? 1,
+        'sync_status': 'SYNCED',
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
     }
 
     final annotations = (pullData['annotations'] as List<dynamic>?) ?? const [];
     for (final raw in annotations) {
       final a = raw as Map<String, dynamic>;
       if (pendingKeys.contains('annotation:${a['id']}')) continue;
-      await db.insert(
-        'annotations',
-        {
-          'id': a['id'],
-          'user_id': userId,
-          'document_id': a['documentId'],
-          'page_number': a['pageNumber'],
-          'type': a['type'],
-          'color': a['color'],
-          'stroke_width': a['strokeWidth'] ?? 2.5,
-          'bounds_json': a['boundsJson'],
-          'points_json': a['pointsJson'],
-          'content': a['content'],
-          'author': a['author'],
-          'created_at': a['createdAt'],
-          'updated_at': a['updatedAt'],
-          'deleted_at': a['deletedAt'],
-          'version': a['version'] ?? 1,
-          'sync_status': 'SYNCED',
-        },
-        conflictAlgorithm: ConflictAlgorithm.replace,
-      );
+      await db.insert('annotations', {
+        'id': a['id'],
+        'user_id': userId,
+        'document_id': a['documentId'],
+        'page_number': a['pageNumber'],
+        'type': a['type'],
+        'color': a['color'],
+        'stroke_width': a['strokeWidth'] ?? 2.5,
+        'bounds_json': a['boundsJson'],
+        'points_json': a['pointsJson'],
+        'content': a['content'],
+        'author': a['author'],
+        'created_at': a['createdAt'],
+        'updated_at': a['updatedAt'],
+        'deleted_at': a['deletedAt'],
+        'version': a['version'] ?? 1,
+        'sync_status': 'SYNCED',
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
     }
   }
 
   FolderModel _folderFromRow(Map<String, dynamic> r) => FolderModel(
-        id: r['id'] as String,
-        userId: r['user_id'] as String,
-        parentId: r['parent_id'] as String?,
-        name: r['name'] as String,
-        color: (r['color'] as int?) ?? 0xFF2563EB,
-        createdAt: r['created_at'] as int,
-        updatedAt: r['updated_at'] as int,
-        deletedAt: r['deleted_at'] as int?,
-        version: (r['version'] as int?) ?? 1,
-        syncStatus: (r['sync_status'] as String?) ?? 'PENDING',
-      );
+    id: r['id'] as String,
+    userId: r['user_id'] as String,
+    parentId: r['parent_id'] as String?,
+    name: r['name'] as String,
+    color: (r['color'] as int?) ?? 0xFF2563EB,
+    createdAt: r['created_at'] as int,
+    updatedAt: r['updated_at'] as int,
+    deletedAt: r['deleted_at'] as int?,
+    version: (r['version'] as int?) ?? 1,
+    syncStatus: (r['sync_status'] as String?) ?? 'PENDING',
+  );
 
-  DocumentModel _docFromRow(Map<String, dynamic> r, List<String> tagIds) => DocumentModel(
+  DocumentModel _docFromRow(Map<String, dynamic> r, List<String> tagIds) =>
+      DocumentModel(
         id: r['id'] as String,
         userId: r['user_id'] as String,
         folderId: r['folder_id'] as String?,
@@ -1199,49 +1817,59 @@ class LibraryRepository {
       );
 
   TagModel _tagFromRow(Map<String, dynamic> r) => TagModel(
-        id: r['id'] as String,
-        userId: r['user_id'] as String,
-        name: r['name'] as String,
-        category: (r['category'] as String?) ?? 'General',
-        color: (r['color'] as int?) ?? 0xFF2563EB,
-        createdAt: r['created_at'] as int,
-        updatedAt: r['updated_at'] as int,
-        deletedAt: r['deleted_at'] as int?,
-        version: (r['version'] as int?) ?? 1,
-      );
+    id: r['id'] as String,
+    userId: r['user_id'] as String,
+    name: r['name'] as String,
+    category: (r['category'] as String?) ?? 'General',
+    color: (r['color'] as int?) ?? 0xFF2563EB,
+    createdAt: r['created_at'] as int,
+    updatedAt: r['updated_at'] as int,
+    deletedAt: r['deleted_at'] as int?,
+    version: (r['version'] as int?) ?? 1,
+  );
 
   BookmarkModel _bookmarkFromRow(Map<String, dynamic> r) => BookmarkModel(
-        id: r['id'] as String,
-        userId: r['user_id'] as String,
-        documentId: r['document_id'] as String,
-        pageNumber: r['page_number'] as int,
-        title: r['title'] as String,
-        note: r['note'] as String?,
-        createdAt: r['created_at'] as int,
-        updatedAt: r['updated_at'] as int,
-        deletedAt: r['deleted_at'] as int?,
-        version: (r['version'] as int?) ?? 1,
-      );
+    id: r['id'] as String,
+    userId: r['user_id'] as String,
+    documentId: r['document_id'] as String,
+    pageNumber: r['page_number'] as int,
+    title: r['title'] as String,
+    note: r['note'] as String?,
+    createdAt: r['created_at'] as int,
+    updatedAt: r['updated_at'] as int,
+    deletedAt: r['deleted_at'] as int?,
+    version: (r['version'] as int?) ?? 1,
+  );
 
   AnnotationModel _annotationFromRow(Map<String, dynamic> r) => AnnotationModel(
-        id: r['id'] as String,
-        userId: r['user_id'] as String,
-        documentId: r['document_id'] as String,
-        pageNumber: r['page_number'] as int,
-        type: r['type'] as String,
-        color: (r['color'] as int?) ?? 0xFFFDE047,
-        strokeWidth: (r['stroke_width'] as num?)?.toDouble() ?? 2.5,
-        boundsJson: r['bounds_json'] as String?,
-        pointsJson: r['points_json'] as String?,
-        content: r['content'] as String?,
-        author: r['author'] as String?,
-        createdAt: r['created_at'] as int,
-        updatedAt: r['updated_at'] as int,
-        deletedAt: r['deleted_at'] as int?,
-        version: (r['version'] as int?) ?? 1,
-      );
+    id: r['id'] as String,
+    userId: r['user_id'] as String,
+    documentId: r['document_id'] as String,
+    pageNumber: r['page_number'] as int,
+    type: r['type'] as String,
+    color: (r['color'] as int?) ?? 0xFFFDE047,
+    strokeWidth: (r['stroke_width'] as num?)?.toDouble() ?? 2.5,
+    boundsJson: r['bounds_json'] as String?,
+    pointsJson: r['points_json'] as String?,
+    content: r['content'] as String?,
+    author: r['author'] as String?,
+    createdAt: r['created_at'] as int,
+    updatedAt: r['updated_at'] as int,
+    deletedAt: r['deleted_at'] as int?,
+    version: (r['version'] as int?) ?? 1,
+  );
 
-  OperationHistoryModel _opFromRow(Map<String, dynamic> r) => OperationHistoryModel(
+  NoteModel _noteFromRow(Map<String, dynamic> r) => NoteModel(
+    id: r['id'] as String,
+    userId: r['user_id'] as String,
+    title: r['title'] as String,
+    content: r['content'] as String,
+    createdAt: r['created_at'] as int,
+    updatedAt: r['updated_at'] as int,
+  );
+
+  OperationHistoryModel _opFromRow(Map<String, dynamic> r) =>
+      OperationHistoryModel(
         id: r['id'] as String,
         userId: r['user_id'] as String,
         documentId: r['document_id'] as String?,

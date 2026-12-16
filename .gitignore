@@ -62,3 +62,7 @@ key.properties
 # Packaging output
 packaging/output/
 dist/
+
+# Generated build folders
+**/target/
+**/android/build/

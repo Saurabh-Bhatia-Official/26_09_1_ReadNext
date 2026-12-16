@@ -24,7 +24,8 @@ class AppUserModel {
   final int version;
 
   bool get isPro => plan.toUpperCase() == 'PRO';
-  bool get isAdmin => role.toUpperCase() == 'ADMIN' || role.toUpperCase() == 'ENTERPRISE_ADMIN';
+  bool get isAdmin =>
+      role.toUpperCase() == 'ADMIN' || role.toUpperCase() == 'ENTERPRISE_ADMIN';
 
   AppUserModel copyWith({
     String? displayName,
@@ -32,42 +33,48 @@ class AppUserModel {
     String? plan,
     int? updatedAt,
     int? version,
-  }) =>
-      AppUserModel(
-        id: id,
-        username: username,
-        displayName: displayName ?? this.displayName,
-        role: role ?? this.role,
-        plan: plan ?? this.plan,
-        isDemo: isDemo,
-        createdAt: createdAt,
-        updatedAt: updatedAt ?? this.updatedAt,
-        version: version ?? this.version,
-      );
+  }) => AppUserModel(
+    id: id,
+    username: username,
+    displayName: displayName ?? this.displayName,
+    role: role ?? this.role,
+    plan: plan ?? this.plan,
+    isDemo: isDemo,
+    createdAt: createdAt,
+    updatedAt: updatedAt ?? this.updatedAt,
+    version: version ?? this.version,
+  );
 
   Map<String, dynamic> toJson() => {
-        'id': id,
-        'username': username,
-        'displayName': displayName,
-        'role': role,
-        'plan': plan,
-        'demo': isDemo,
-        'createdAt': createdAt,
-        'updatedAt': updatedAt,
-        'version': version,
-      };
+    'id': id,
+    'username': username,
+    'displayName': displayName,
+    'role': role,
+    'plan': plan,
+    'demo': isDemo,
+    'createdAt': createdAt,
+    'updatedAt': updatedAt,
+    'version': version,
+  };
 
   factory AppUserModel.fromJson(Map<String, dynamic> json) => AppUserModel(
-        id: json['id'] as String,
-        username: json['username'] as String,
-        displayName: (json['displayName'] as String?) ?? (json['username'] as String),
-        role: (json['role'] as String?) ?? 'USER',
-        plan: (json['plan'] as String?) ?? 'FREE',
-        isDemo: json['demo'] == true || json['is_demo'] == 1,
-        createdAt: (json['createdAt'] as num?)?.toInt() ?? (json['created_at'] as num?)?.toInt() ?? 0,
-        updatedAt: (json['updatedAt'] as num?)?.toInt() ?? (json['updated_at'] as num?)?.toInt() ?? 0,
-        version: (json['version'] as num?)?.toInt() ?? 1,
-      );
+    id: json['id'] as String,
+    username: json['username'] as String,
+    displayName:
+        (json['displayName'] as String?) ?? (json['username'] as String),
+    role: (json['role'] as String?) ?? 'USER',
+    plan: (json['plan'] as String?) ?? 'FREE',
+    isDemo: json['demo'] == true || json['is_demo'] == 1,
+    createdAt:
+        (json['createdAt'] as num?)?.toInt() ??
+        (json['created_at'] as num?)?.toInt() ??
+        0,
+    updatedAt:
+        (json['updatedAt'] as num?)?.toInt() ??
+        (json['updated_at'] as num?)?.toInt() ??
+        0,
+    version: (json['version'] as num?)?.toInt() ?? 1,
+  );
 }
 
 class FolderModel {
@@ -103,30 +110,29 @@ class FolderModel {
     int? deletedAt,
     int? version,
     String? syncStatus,
-  }) =>
-      FolderModel(
-        id: id,
-        userId: userId,
-        parentId: parentId ?? this.parentId,
-        name: name ?? this.name,
-        color: color ?? this.color,
-        createdAt: createdAt,
-        updatedAt: updatedAt ?? this.updatedAt,
-        deletedAt: deletedAt ?? this.deletedAt,
-        version: version ?? this.version,
-        syncStatus: syncStatus ?? this.syncStatus,
-      );
+  }) => FolderModel(
+    id: id,
+    userId: userId,
+    parentId: parentId ?? this.parentId,
+    name: name ?? this.name,
+    color: color ?? this.color,
+    createdAt: createdAt,
+    updatedAt: updatedAt ?? this.updatedAt,
+    deletedAt: deletedAt ?? this.deletedAt,
+    version: version ?? this.version,
+    syncStatus: syncStatus ?? this.syncStatus,
+  );
 
   Map<String, dynamic> toSyncJson() => {
-        'id': id,
-        'parentId': parentId,
-        'name': name,
-        'color': color,
-        'createdAt': createdAt,
-        'updatedAt': updatedAt,
-        'deletedAt': deletedAt,
-        'version': version,
-      };
+    'id': id,
+    'parentId': parentId,
+    'name': name,
+    'color': color,
+    'createdAt': createdAt,
+    'updatedAt': updatedAt,
+    'deletedAt': deletedAt,
+    'version': version,
+  };
 }
 
 class DocumentModel {
@@ -215,63 +221,62 @@ class DocumentModel {
     bool clearDeleted = false,
     int? version,
     String? syncStatus,
-  }) =>
-      DocumentModel(
-        id: id,
-        userId: userId,
-        folderId: clearFolder ? null : (folderId ?? this.folderId),
-        title: title ?? this.title,
-        fileName: fileName ?? this.fileName,
-        localPath: localPath ?? this.localPath,
-        storageKey: storageKey ?? this.storageKey,
-        fileSize: fileSize ?? this.fileSize,
-        pageCount: pageCount ?? this.pageCount,
-        checksum: checksum ?? this.checksum,
-        isFavorite: isFavorite ?? this.isFavorite,
-        isPinned: isPinned ?? this.isPinned,
-        lastPage: lastPage ?? this.lastPage,
-        readingProgress: readingProgress ?? this.readingProgress,
-        lastOpenedAt: lastOpenedAt ?? this.lastOpenedAt,
-        isEncrypted: isEncrypted ?? this.isEncrypted,
-        hasPassword: hasPassword ?? this.hasPassword,
-        passwordHint: passwordHint ?? this.passwordHint,
-        permissionsJson: permissionsJson ?? this.permissionsJson,
-        cloudBackedUp: cloudBackedUp ?? this.cloudBackedUp,
-        cloudObjectKey: cloudObjectKey ?? this.cloudObjectKey,
-        tagIds: tagIds ?? this.tagIds,
-        createdAt: createdAt,
-        updatedAt: updatedAt ?? this.updatedAt,
-        deletedAt: clearDeleted ? null : (deletedAt ?? this.deletedAt),
-        version: version ?? this.version,
-        syncStatus: syncStatus ?? this.syncStatus,
-      );
+  }) => DocumentModel(
+    id: id,
+    userId: userId,
+    folderId: clearFolder ? null : (folderId ?? this.folderId),
+    title: title ?? this.title,
+    fileName: fileName ?? this.fileName,
+    localPath: localPath ?? this.localPath,
+    storageKey: storageKey ?? this.storageKey,
+    fileSize: fileSize ?? this.fileSize,
+    pageCount: pageCount ?? this.pageCount,
+    checksum: checksum ?? this.checksum,
+    isFavorite: isFavorite ?? this.isFavorite,
+    isPinned: isPinned ?? this.isPinned,
+    lastPage: lastPage ?? this.lastPage,
+    readingProgress: readingProgress ?? this.readingProgress,
+    lastOpenedAt: lastOpenedAt ?? this.lastOpenedAt,
+    isEncrypted: isEncrypted ?? this.isEncrypted,
+    hasPassword: hasPassword ?? this.hasPassword,
+    passwordHint: passwordHint ?? this.passwordHint,
+    permissionsJson: permissionsJson ?? this.permissionsJson,
+    cloudBackedUp: cloudBackedUp ?? this.cloudBackedUp,
+    cloudObjectKey: cloudObjectKey ?? this.cloudObjectKey,
+    tagIds: tagIds ?? this.tagIds,
+    createdAt: createdAt,
+    updatedAt: updatedAt ?? this.updatedAt,
+    deletedAt: clearDeleted ? null : (deletedAt ?? this.deletedAt),
+    version: version ?? this.version,
+    syncStatus: syncStatus ?? this.syncStatus,
+  );
 
   Map<String, dynamic> toSyncJson() => {
-        'id': id,
-        'folderId': folderId,
-        'title': title,
-        'fileName': fileName,
-        'storageKey': storageKey,
-        'fileSize': fileSize,
-        'pageCount': pageCount,
-        'checksum': checksum,
-        'favorite': isFavorite,
-        'pinned': isPinned,
-        'lastPage': lastPage,
-        'readingProgress': readingProgress,
-        'lastOpenedAt': lastOpenedAt,
-        'encrypted': isEncrypted,
-        'hasPassword': hasPassword,
-        'passwordHint': passwordHint,
-        'permissionsJson': permissionsJson,
-        'cloudBackedUp': cloudBackedUp,
-        'cloudObjectKey': cloudObjectKey,
-        'tagIds': tagIds,
-        'createdAt': createdAt,
-        'updatedAt': updatedAt,
-        'deletedAt': deletedAt,
-        'version': version,
-      };
+    'id': id,
+    'folderId': folderId,
+    'title': title,
+    'fileName': fileName,
+    'storageKey': storageKey,
+    'fileSize': fileSize,
+    'pageCount': pageCount,
+    'checksum': checksum,
+    'favorite': isFavorite,
+    'pinned': isPinned,
+    'lastPage': lastPage,
+    'readingProgress': readingProgress,
+    'lastOpenedAt': lastOpenedAt,
+    'encrypted': isEncrypted,
+    'hasPassword': hasPassword,
+    'passwordHint': passwordHint,
+    'permissionsJson': permissionsJson,
+    'cloudBackedUp': cloudBackedUp,
+    'cloudObjectKey': cloudObjectKey,
+    'tagIds': tagIds,
+    'createdAt': createdAt,
+    'updatedAt': updatedAt,
+    'deletedAt': deletedAt,
+    'version': version,
+  };
 }
 
 class TagModel {
@@ -298,15 +303,15 @@ class TagModel {
   final int version;
 
   Map<String, dynamic> toSyncJson() => {
-        'id': id,
-        'name': name,
-        'category': category,
-        'color': color,
-        'createdAt': createdAt,
-        'updatedAt': updatedAt,
-        'deletedAt': deletedAt,
-        'version': version,
-      };
+    'id': id,
+    'name': name,
+    'category': category,
+    'color': color,
+    'createdAt': createdAt,
+    'updatedAt': updatedAt,
+    'deletedAt': deletedAt,
+    'version': version,
+  };
 }
 
 class BookmarkModel {
@@ -335,16 +340,16 @@ class BookmarkModel {
   final int version;
 
   Map<String, dynamic> toSyncJson() => {
-        'id': id,
-        'documentId': documentId,
-        'pageNumber': pageNumber,
-        'title': title,
-        'note': note,
-        'createdAt': createdAt,
-        'updatedAt': updatedAt,
-        'deletedAt': deletedAt,
-        'version': version,
-      };
+    'id': id,
+    'documentId': documentId,
+    'pageNumber': pageNumber,
+    'title': title,
+    'note': note,
+    'createdAt': createdAt,
+    'updatedAt': updatedAt,
+    'deletedAt': deletedAt,
+    'version': version,
+  };
 }
 
 class AnnotationModel {
@@ -370,7 +375,8 @@ class AnnotationModel {
   final String userId;
   final String documentId;
   final int pageNumber;
-  final String type; // highlight, underline, note, comment, drawing, line, rect, circle, stamp, signature, redaction, form_field
+  final String
+  type; // highlight, underline, note, comment, drawing, line, rect, circle, stamp, signature, redaction, form_field
   final int color;
   final double strokeWidth;
   final String? boundsJson;
@@ -387,10 +393,12 @@ class AnnotationModel {
     try {
       final list = jsonDecode(pointsJson!) as List<dynamic>;
       return list
-          .map((e) => {
-                'x': ((e as Map)['x'] as num).toDouble(),
-                'y': (e['y'] as num).toDouble(),
-              })
+          .map(
+            (e) => {
+              'x': ((e as Map)['x'] as num).toDouble(),
+              'y': (e['y'] as num).toDouble(),
+            },
+          )
           .toList();
     } catch (_) {
       return const [];
@@ -408,21 +416,39 @@ class AnnotationModel {
   }
 
   Map<String, dynamic> toSyncJson() => {
-        'id': id,
-        'documentId': documentId,
-        'pageNumber': pageNumber,
-        'type': type,
-        'color': color,
-        'strokeWidth': strokeWidth,
-        'boundsJson': boundsJson,
-        'pointsJson': pointsJson,
-        'content': content,
-        'author': author,
-        'createdAt': createdAt,
-        'updatedAt': updatedAt,
-        'deletedAt': deletedAt,
-        'version': version,
-      };
+    'id': id,
+    'documentId': documentId,
+    'pageNumber': pageNumber,
+    'type': type,
+    'color': color,
+    'strokeWidth': strokeWidth,
+    'boundsJson': boundsJson,
+    'pointsJson': pointsJson,
+    'content': content,
+    'author': author,
+    'createdAt': createdAt,
+    'updatedAt': updatedAt,
+    'deletedAt': deletedAt,
+    'version': version,
+  };
+}
+
+class NoteModel {
+  const NoteModel({
+    required this.id,
+    required this.userId,
+    required this.title,
+    required this.content,
+    required this.createdAt,
+    required this.updatedAt,
+  });
+
+  final String id;
+  final String userId;
+  final String title;
+  final String content;
+  final int createdAt;
+  final int updatedAt;
 }
 
 class OperationHistoryModel {
@@ -476,7 +502,8 @@ class SubscriptionModel {
   final int amountCents;
   final int updatedAt;
 
-  bool get isPro => plan.toUpperCase() == 'PRO' && status.toUpperCase() == 'ACTIVE';
+  bool get isPro =>
+      plan.toUpperCase() == 'PRO' && status.toUpperCase() == 'ACTIVE';
 }
 
 class SubscriptionHistoryModel {

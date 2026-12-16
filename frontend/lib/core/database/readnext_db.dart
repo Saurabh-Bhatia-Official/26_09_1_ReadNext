@@ -48,7 +48,7 @@ class ReadNextDatabase {
 
       _db = await openDatabase(
         dbPath,
-        version: 2,
+        version: 3,
         onConfigure: (db) async {
           await db.execute('PRAGMA foreign_keys = ON');
         },
@@ -58,6 +58,9 @@ class ReadNextDatabase {
         onUpgrade: (db, oldVersion, newVersion) async {
           if (oldVersion < 2) {
             await _migrateV1ToV2(db);
+          }
+          if (oldVersion < 3) {
+            await _migrateV2ToV3(db);
           }
         },
       );
@@ -214,6 +217,28 @@ class ReadNextDatabase {
       )
     ''');
     await db.execute('''
+      CREATE TABLE IF NOT EXISTS annotation_history (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id TEXT NOT NULL,
+        document_id TEXT NOT NULL,
+        before_json TEXT,
+        after_json TEXT,
+        is_undone INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL
+      )
+    ''');
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS notes (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        title TEXT NOT NULL,
+        content TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        deleted_at INTEGER
+      )
+    ''');
+    await db.execute('''
       CREATE TABLE IF NOT EXISTS document_text_index (
         document_id TEXT PRIMARY KEY,
         extracted_text TEXT NOT NULL,
@@ -320,18 +345,46 @@ class ReadNextDatabase {
         updated_at INTEGER NOT NULL
       )
     ''');
-    await db.execute('CREATE TABLE IF NOT EXISTS sync_state (k TEXT PRIMARY KEY, v TEXT NOT NULL)');
-    await db.execute('CREATE TABLE IF NOT EXISTS app_settings (k TEXT PRIMARY KEY, v TEXT NOT NULL)');
+    await db.execute(
+      'CREATE TABLE IF NOT EXISTS sync_state (k TEXT PRIMARY KEY, v TEXT NOT NULL)',
+    );
+    await db.execute(
+      'CREATE TABLE IF NOT EXISTS app_settings (k TEXT PRIMARY KEY, v TEXT NOT NULL)',
+    );
 
-    await db.execute('CREATE INDEX IF NOT EXISTS idx_folders_user ON folders(user_id, deleted_at, updated_at)');
-    await db.execute('CREATE INDEX IF NOT EXISTS idx_docs_user_folder ON documents(user_id, folder_id, deleted_at)');
-    await db.execute('CREATE INDEX IF NOT EXISTS idx_docs_favorite ON documents(user_id, is_favorite, is_pinned, deleted_at)');
-    await db.execute('CREATE INDEX IF NOT EXISTS idx_docs_recent ON documents(user_id, last_opened_at DESC)');
-    await db.execute('CREATE INDEX IF NOT EXISTS idx_tags_user ON tags(user_id, deleted_at)');
-    await db.execute('CREATE INDEX IF NOT EXISTS idx_bookmarks_doc ON bookmarks(document_id, deleted_at, page_number)');
-    await db.execute('CREATE INDEX IF NOT EXISTS idx_annotations_doc ON annotations(document_id, page_number, deleted_at)');
-    await db.execute('CREATE INDEX IF NOT EXISTS idx_ops_user ON operation_history(user_id, created_at DESC)');
-    await db.execute('CREATE INDEX IF NOT EXISTS idx_outbox_user ON sync_outbox(user_id, created_at ASC)');
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_folders_user ON folders(user_id, deleted_at, updated_at)',
+    );
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_docs_user_folder ON documents(user_id, folder_id, deleted_at)',
+    );
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_docs_favorite ON documents(user_id, is_favorite, is_pinned, deleted_at)',
+    );
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_docs_recent ON documents(user_id, last_opened_at DESC)',
+    );
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_tags_user ON tags(user_id, deleted_at)',
+    );
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_bookmarks_doc ON bookmarks(document_id, deleted_at, page_number)',
+    );
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_annotations_doc ON annotations(document_id, page_number, deleted_at)',
+    );
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_annotation_history_doc ON annotation_history(user_id, document_id, id DESC)',
+    );
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_notes_user_updated ON notes(user_id, deleted_at, updated_at DESC)',
+    );
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_ops_user ON operation_history(user_id, created_at DESC)',
+    );
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_outbox_user ON sync_outbox(user_id, created_at ASC)',
+    );
   }
 
   static Future<void> _migrateV1ToV2(Database db) async {
@@ -343,10 +396,49 @@ class ReadNextDatabase {
         await db.execute(sql);
       } catch (_) {}
     }
-    await db.execute('CREATE INDEX IF NOT EXISTS idx_folders_user ON folders(user_id, deleted_at, updated_at)');
-    await db.execute('CREATE INDEX IF NOT EXISTS idx_docs_favorite ON documents(user_id, is_favorite, is_pinned, deleted_at)');
-    await db.execute('CREATE INDEX IF NOT EXISTS idx_tags_user ON tags(user_id, deleted_at)');
-    await db.execute('CREATE INDEX IF NOT EXISTS idx_ops_user ON operation_history(user_id, created_at DESC)');
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_folders_user ON folders(user_id, deleted_at, updated_at)',
+    );
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_docs_favorite ON documents(user_id, is_favorite, is_pinned, deleted_at)',
+    );
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_tags_user ON tags(user_id, deleted_at)',
+    );
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_ops_user ON operation_history(user_id, created_at DESC)',
+    );
+  }
+
+  static Future<void> _migrateV2ToV3(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS annotation_history (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id TEXT NOT NULL,
+        document_id TEXT NOT NULL,
+        before_json TEXT,
+        after_json TEXT,
+        is_undone INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL
+      )
+    ''');
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS notes (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        title TEXT NOT NULL,
+        content TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        deleted_at INTEGER
+      )
+    ''');
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_annotation_history_doc ON annotation_history(user_id, document_id, id DESC)',
+    );
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_notes_user_updated ON notes(user_id, deleted_at, updated_at DESC)',
+    );
   }
 
   static Future<void> createSchemaForTest(Database db) => _createSchema(db);
@@ -354,8 +446,14 @@ class ReadNextDatabase {
   Future<void> _purgeExpiredTrash() async {
     final db = _db;
     if (db == null) return;
-    final cutoff = DateTime.now().subtract(const Duration(days: 30)).millisecondsSinceEpoch;
-    await db.delete('documents', where: 'deleted_at IS NOT NULL AND deleted_at < ?', whereArgs: [cutoff]);
+    final cutoff = DateTime.now()
+        .subtract(const Duration(days: 30))
+        .millisecondsSinceEpoch;
+    await db.delete(
+      'documents',
+      where: 'deleted_at IS NOT NULL AND deleted_at < ?',
+      whereArgs: [cutoff],
+    );
   }
 
   // Salted SHA-256 password hashing for offline local auth
@@ -370,7 +468,9 @@ class ReadNextDatabase {
   static bool verifyPassword(String password, String storedHash) {
     final parts = storedHash.split('\$');
     if (parts.length != 2) return false;
-    final digest = sha256.convert(utf8.encode('${parts[0]}:$password')).toString();
+    final digest = sha256
+        .convert(utf8.encode('${parts[0]}:$password'))
+        .toString();
     return digest == parts[1];
   }
 
@@ -429,7 +529,10 @@ class ReadNextDatabase {
     );
   }
 
-  Future<AppUserModel?> authenticateLocalUser(String username, String password) async {
+  Future<AppUserModel?> authenticateLocalUser(
+    String username,
+    String password,
+  ) async {
     final db = await database;
     final rows = await db.query(
       'users',
@@ -444,18 +547,33 @@ class ReadNextDatabase {
     return _userFromRow(row);
   }
 
-  Future<void> upsertSyncedUser(AppUserModel user, {String? passwordForLocalCache}) async {
+  Future<void> upsertSyncedUser(
+    AppUserModel user, {
+    String? passwordForLocalCache,
+  }) async {
     final db = await database;
-    final existingById = await db.query('users', where: 'id = ?', whereArgs: [user.id], limit: 1);
+    final existingById = await db.query(
+      'users',
+      where: 'id = ?',
+      whereArgs: [user.id],
+      limit: 1,
+    );
     final existingByName = existingById.isEmpty
-        ? await db.query('users', where: 'LOWER(username) = LOWER(?)', whereArgs: [user.username], limit: 1)
+        ? await db.query(
+            'users',
+            where: 'LOWER(username) = LOWER(?)',
+            whereArgs: [user.username],
+            limit: 1,
+          )
         : const <Map<String, Object?>>[];
     final now = DateTime.now().millisecondsSinceEpoch;
     if (existingById.isEmpty && existingByName.isEmpty) {
       await db.insert('users', {
         'id': user.id,
         'username': user.username,
-        'password_hash': passwordForLocalCache != null ? hashPassword(passwordForLocalCache) : hashPassword(_uuid.v4()),
+        'password_hash': passwordForLocalCache != null
+            ? hashPassword(passwordForLocalCache)
+            : hashPassword(_uuid.v4()),
         'display_name': user.displayName,
         'role': user.role,
         'plan': user.plan,
@@ -464,20 +582,16 @@ class ReadNextDatabase {
         'updated_at': user.updatedAt,
         'version': user.version,
       });
-      await db.insert(
-        'subscriptions',
-        {
-          'id': _uuid.v4(),
-          'user_id': user.id,
-          'plan': user.plan,
-          'status': 'ACTIVE',
-          'started_at': now,
-          'amount_cents': 0,
-          'updated_at': now,
-          'version': 1,
-        },
-        conflictAlgorithm: ConflictAlgorithm.ignore,
-      );
+      await db.insert('subscriptions', {
+        'id': _uuid.v4(),
+        'user_id': user.id,
+        'plan': user.plan,
+        'status': 'ACTIVE',
+        'started_at': now,
+        'amount_cents': 0,
+        'updated_at': now,
+        'version': 1,
+      }, conflictAlgorithm: ConflictAlgorithm.ignore);
     } else if (existingByName.isNotEmpty) {
       final oldId = existingByName.first['id'] as String;
       await db.transaction((txn) async {
@@ -495,14 +609,40 @@ class ReadNextDatabase {
           'updated_at': user.updatedAt,
           'version': user.version,
         });
-        for (final tbl in ['folders', 'documents', 'tags', 'bookmarks', 'annotations', 'operation_history', 'subscriptions', 'subscription_history', 'audit_logs', 'sync_outbox']) {
-          await txn.update(tbl, {'user_id': user.id}, where: 'user_id = ?', whereArgs: [oldId]);
+        for (final tbl in [
+          'folders',
+          'documents',
+          'tags',
+          'bookmarks',
+          'annotations',
+          'operation_history',
+          'subscriptions',
+          'subscription_history',
+          'audit_logs',
+          'sync_outbox',
+        ]) {
+          await txn.update(
+            tbl,
+            {'user_id': user.id},
+            where: 'user_id = ?',
+            whereArgs: [oldId],
+          );
         }
         for (final tbl in ['workspaces', 'collaborations']) {
-          await txn.update(tbl, {'owner_id': user.id}, where: 'owner_id = ?', whereArgs: [oldId]);
+          await txn.update(
+            tbl,
+            {'owner_id': user.id},
+            where: 'owner_id = ?',
+            whereArgs: [oldId],
+          );
         }
         await txn.delete('users', where: 'id = ?', whereArgs: [oldId]);
-        await txn.update('users', {'username': user.username}, where: 'id = ?', whereArgs: [user.id]);
+        await txn.update(
+          'users',
+          {'username': user.username},
+          where: 'id = ?',
+          whereArgs: [user.id],
+        );
       });
     } else {
       await db.update(
@@ -513,7 +653,8 @@ class ReadNextDatabase {
           'plan': user.plan,
           'updated_at': user.updatedAt,
           'version': user.version,
-          if (passwordForLocalCache != null) 'password_hash': hashPassword(passwordForLocalCache),
+          if (passwordForLocalCache != null)
+            'password_hash': hashPassword(passwordForLocalCache),
         },
         where: 'id = ?',
         whereArgs: [user.id],
@@ -536,36 +677,28 @@ class ReadNextDatabase {
 
     final now = DateTime.now().millisecondsSinceEpoch;
     final demoId = 'demo-user-readnext';
-    await db.insert(
-      'users',
-      {
-        'id': demoId,
-        'username': 'demo_reader',
-        'password_hash': hashPassword('demo_offline'),
-        'display_name': 'Demo Reader',
-        'role': 'USER',
-        'plan': 'FREE',
-        'is_demo': 1,
-        'created_at': now,
-        'updated_at': now,
-        'version': 1,
-      },
-      conflictAlgorithm: ConflictAlgorithm.replace,
-    );
-    await db.insert(
-      'subscriptions',
-      {
-        'id': 'sub-demo',
-        'user_id': demoId,
-        'plan': 'FREE',
-        'status': 'ACTIVE',
-        'started_at': now,
-        'amount_cents': 0,
-        'updated_at': now,
-        'version': 1,
-      },
-      conflictAlgorithm: ConflictAlgorithm.replace,
-    );
+    await db.insert('users', {
+      'id': demoId,
+      'username': 'demo_reader',
+      'password_hash': hashPassword('demo_offline'),
+      'display_name': 'Demo Reader',
+      'role': 'USER',
+      'plan': 'FREE',
+      'is_demo': 1,
+      'created_at': now,
+      'updated_at': now,
+      'version': 1,
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
+    await db.insert('subscriptions', {
+      'id': 'sub-demo',
+      'user_id': demoId,
+      'plan': 'FREE',
+      'status': 'ACTIVE',
+      'started_at': now,
+      'amount_cents': 0,
+      'updated_at': now,
+      'version': 1,
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
     await _ensureDemoSeedData(demoId);
     return AppUserModel(
       id: demoId,
@@ -581,8 +714,12 @@ class ReadNextDatabase {
 
   Future<void> _ensureDemoSeedData(String userId) async {
     final db = await database;
-    final docCount = Sqflite.firstIntValue(
-          await db.rawQuery('SELECT COUNT(*) FROM documents WHERE user_id = ?', [userId]),
+    final docCount =
+        Sqflite.firstIntValue(
+          await db.rawQuery(
+            'SELECT COUNT(*) FROM documents WHERE user_id = ?',
+            [userId],
+          ),
         ) ??
         0;
     if (docCount > 0) return;
@@ -703,18 +840,28 @@ class ReadNextDatabase {
       'sync_status': 'SYNCED',
     });
 
-    await db.insert('document_tags', {'document_id': doc1Id, 'tag_id': tagId2, 'created_at': now});
-    await db.insert('document_tags', {'document_id': doc2Id, 'tag_id': tagId1, 'created_at': now});
+    await db.insert('document_tags', {
+      'document_id': doc1Id,
+      'tag_id': tagId2,
+      'created_at': now,
+    });
+    await db.insert('document_tags', {
+      'document_id': doc2Id,
+      'tag_id': tagId1,
+      'created_at': now,
+    });
 
     await db.insert('document_text_index', {
       'document_id': doc1Id,
-      'extracted_text': 'Welcome to ReadNext offline-first PDF reading modes annotations bookmarks highlights SQLite merge split watermark',
+      'extracted_text':
+          'Welcome to ReadNext offline-first PDF reading modes annotations bookmarks highlights SQLite merge split watermark',
       'ocr_language': 'eng',
       'updated_at': now,
     });
     await db.insert('document_text_index', {
       'document_id': doc2Id,
-      'extracted_text': 'ReadNext Sync Architecture SQLite PostgreSQL conflict resolution tombstones eventual consistency',
+      'extracted_text':
+          'ReadNext Sync Architecture SQLite PostgreSQL conflict resolution tombstones eventual consistency',
       'ocr_language': 'eng',
       'updated_at': now,
     });
@@ -779,17 +926,35 @@ class ReadNextDatabase {
               children: [
                 pw.Text(
                   title,
-                  style: pw.TextStyle(fontSize: 22, fontWeight: pw.FontWeight.bold, color: PdfColors.blue900),
+                  style: pw.TextStyle(
+                    fontSize: 22,
+                    fontWeight: pw.FontWeight.bold,
+                    color: PdfColors.blue900,
+                  ),
                 ),
                 pw.SizedBox(height: 8),
                 pw.Divider(color: PdfColors.blue200),
                 pw.SizedBox(height: 16),
-                pw.Text('Section ${i + 1}', style: pw.TextStyle(fontSize: 14, fontWeight: pw.FontWeight.bold)),
+                pw.Text(
+                  'Section ${i + 1}',
+                  style: pw.TextStyle(
+                    fontSize: 14,
+                    fontWeight: pw.FontWeight.bold,
+                  ),
+                ),
                 pw.SizedBox(height: 10),
-                pw.Text(sections[i], style: const pw.TextStyle(fontSize: 13, lineSpacing: 5)),
+                pw.Text(
+                  sections[i],
+                  style: const pw.TextStyle(fontSize: 13, lineSpacing: 5),
+                ),
                 pw.Spacer(),
-                pw.Text('Page ${i + 1} of ${sections.length} | ReadNext Offline Sample',
-                    style: const pw.TextStyle(fontSize: 10, color: PdfColors.grey600)),
+                pw.Text(
+                  'Page ${i + 1} of ${sections.length} | ReadNext Offline Sample',
+                  style: const pw.TextStyle(
+                    fontSize: 10,
+                    color: PdfColors.grey600,
+                  ),
+                ),
               ],
             ),
           ),
@@ -801,7 +966,12 @@ class ReadNextDatabase {
 
   Future<AppUserModel?> getUserById(String userId) async {
     final db = await database;
-    final rows = await db.query('users', where: 'id = ? AND deleted_at IS NULL', whereArgs: [userId], limit: 1);
+    final rows = await db.query(
+      'users',
+      where: 'id = ? AND deleted_at IS NULL',
+      whereArgs: [userId],
+      limit: 1,
+    );
     if (rows.isEmpty) return null;
     return _userFromRow(rows.first);
   }
@@ -817,9 +987,18 @@ class ReadNextDatabase {
     );
   }
 
-  Future<bool> changeLocalPassword(String userId, String currentPassword, String newPassword) async {
+  Future<bool> changeLocalPassword(
+    String userId,
+    String currentPassword,
+    String newPassword,
+  ) async {
     final db = await database;
-    final rows = await db.query('users', where: 'id = ?', whereArgs: [userId], limit: 1);
+    final rows = await db.query(
+      'users',
+      where: 'id = ?',
+      whereArgs: [userId],
+      limit: 1,
+    );
     if (rows.isEmpty) return false;
     final currentHash = rows.first['password_hash'] as String;
     if (!verifyPassword(currentPassword, currentHash)) return false;
@@ -838,12 +1017,20 @@ class ReadNextDatabase {
   // Settings key/value
   Future<void> setSetting(String key, String value) async {
     final db = await database;
-    await db.insert('app_settings', {'k': key, 'v': value}, conflictAlgorithm: ConflictAlgorithm.replace);
+    await db.insert('app_settings', {
+      'k': key,
+      'v': value,
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
   }
 
   Future<String?> getSetting(String key) async {
     final db = await database;
-    final rows = await db.query('app_settings', where: 'k = ?', whereArgs: [key], limit: 1);
+    final rows = await db.query(
+      'app_settings',
+      where: 'k = ?',
+      whereArgs: [key],
+      limit: 1,
+    );
     if (rows.isEmpty) return null;
     return rows.first['v'] as String?;
   }
@@ -856,25 +1043,33 @@ class ReadNextDatabase {
   // Sync state key/value
   Future<void> setSyncState(String key, String value) async {
     final db = await database;
-    await db.insert('sync_state', {'k': key, 'v': value}, conflictAlgorithm: ConflictAlgorithm.replace);
+    await db.insert('sync_state', {
+      'k': key,
+      'v': value,
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
   }
 
   Future<String?> getSyncState(String key) async {
     final db = await database;
-    final rows = await db.query('sync_state', where: 'k = ?', whereArgs: [key], limit: 1);
+    final rows = await db.query(
+      'sync_state',
+      where: 'k = ?',
+      whereArgs: [key],
+      limit: 1,
+    );
     if (rows.isEmpty) return null;
     return rows.first['v'] as String?;
   }
 
   AppUserModel _userFromRow(Map<String, dynamic> row) => AppUserModel(
-        id: row['id'] as String,
-        username: row['username'] as String,
-        displayName: row['display_name'] as String,
-        role: row['role'] as String,
-        plan: row['plan'] as String,
-        isDemo: (row['is_demo'] as int? ?? 0) == 1,
-        createdAt: row['created_at'] as int,
-        updatedAt: row['updated_at'] as int,
-        version: row['version'] as int? ?? 1,
-      );
+    id: row['id'] as String,
+    username: row['username'] as String,
+    displayName: row['display_name'] as String,
+    role: row['role'] as String,
+    plan: row['plan'] as String,
+    isDemo: (row['is_demo'] as int? ?? 0) == 1,
+    createdAt: row['created_at'] as int,
+    updatedAt: row['updated_at'] as int,
+    version: row['version'] as int? ?? 1,
+  );
 }

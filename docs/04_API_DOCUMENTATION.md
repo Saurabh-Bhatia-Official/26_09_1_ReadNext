@@ -1,6 +1,6 @@
 # 4. REST API Documentation
 
-Base URL: `http://localhost:8086/api`  
+Base URL: `http://localhost:8086/api`
 Response envelope: `ApiResponse<T>` `{ success, message, data, errorCode, timestamp }`.
 
 ## Authentication & Profile

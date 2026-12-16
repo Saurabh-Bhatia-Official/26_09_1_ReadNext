@@ -1,7 +1,7 @@
 # 1. System Architecture Document — ReadNext
 
-**Product:** ReadNext – Complete Offline-First PDF Reader, Editor & Productivity Suite  
-**Tagline:** Read. Manage. Move Forward.  
+**Product:** ReadNext – Complete Offline-First PDF Reader, Editor & Productivity Suite
+**Tagline:** Read. Manage. Move Forward.
 **Stack:** Flutter (Dart 3.13, Material Design 3, Riverpod) + Java 21 / Spring Boot 3.4 + SQLite + PostgreSQL
 
 ## Architectural Principles
