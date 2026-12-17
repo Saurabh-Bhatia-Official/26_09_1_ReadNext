@@ -1,3 +1,6 @@
-Spring Boot backend folder scaffold only. No implementation is included.
-Feature packages are under src/main/java/com/readnext/backend.
-Local offline PDF operations should remain available in the Flutter client.
+# Backend structure reference
+
+This legacy filename is retained for existing links. The backend is implemented
+and has a Maven build and tests.
+
+See [README.md](README.md) for running and testing the API.

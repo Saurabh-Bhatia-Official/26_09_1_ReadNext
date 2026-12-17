@@ -1,8 +1,11 @@
-# Backend run status
+# Run the backend
 
-**Status: scaffold only; not runnable yet.**
+From this directory, start the API with the default file-backed H2 database:
 
-No Spring Boot application class, Maven build, PostgreSQL configuration, or API
-implementation is included because this release is configured for local-only use.
+```powershell
+.\mvnw.cmd spring-boot:run
+```
 
-The frontend does not need this folder to run.
+The API listens on port `8086`; check
+`http://localhost:8086/api/health`. For PostgreSQL setup and tests, see
+[README.md](README.md).

@@ -1,9 +1,14 @@
-# Run the local Flutter app
+# Run the Flutter client
 
-```bash
+From this directory:
+
+```powershell
 flutter pub get
+flutter analyze
 flutter test
-flutter run
+flutter run -d chrome --web-port=8085 --dart-define=READNEXT_API_URL=http://localhost:8086/api
 ```
 
-No internet, backend, PostgreSQL, Docker or Maven is needed. First launch opens the local account creation screen.
+For Android emulator builds, the default API host is `10.0.2.2`. A physical
+device needs a reachable host configured with `READNEXT_API_URL`. See the root
+[README.md](../README.md) for running the backend and PostgreSQL.
