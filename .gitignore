@@ -66,3 +66,5 @@ dist/
 # Generated build folders
 **/target/
 **/android/build/
+backend/data/*.mv.db
+frontend/web_error.txt
