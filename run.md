@@ -1,9 +1,20 @@
-# Local development
+# ReadNext local development
 
-The repository root [README.md](README.md) is the source of truth for starting
-the Flutter client and Spring Boot API. The app is implemented; do not run
-`flutter create .` or replace the existing platform folders.
+## Backend
+```powershell
+cd backend
+mvn spring-boot:run
+```
+Health endpoint: `http://localhost:8086/api/health`
 
-For Android emulator API access, the client uses `10.0.2.2` for the host
-machine. Physical devices should use a reachable API host configured with
-`READNEXT_API_URL`.
+## Flutter
+```powershell
+cd frontend
+flutter pub get
+flutter create . --platforms=windows,web,android
+flutter run -d chrome --web-port=8085 --dart-define=API_BASE_URL=http://localhost:8086/api
+```
+
+The generated structure contains starter files and TODO markers. It is not a fully implemented
+application. Implement and validate the auth flow, database migrations, local PDF repository,
+reader, tools, and tests before treating the project as complete.

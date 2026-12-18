@@ -1,24 +1,45 @@
-# ReadNext feature overview
+# ReadNext Features
 
-ReadNext is an offline-first Flutter PDF application with an optional Spring
-Boot API. The Flutter module catalog covers 35 Free and 15 Pro modules; the
-widget test verifies that catalog count.
+This feature list reflects the supplied source code and should be checked against UI behavior on the target build.
 
-## Flutter client
+## Application
+- Flutter cross-platform client structure.
+- Light, dark, system and sepia theme settings.
+- Local PIN lock screen flow.
 
-- Local PDF library, folders, tags, favorites, recent documents, trash, and
-  search.
-- PDF reading, bookmarks, annotations, and document tools.
-- Local persistence and file storage, with no backend required for offline use.
-- Account, subscription, sync, and selected Pro flows can use the configured
-  backend.
+## PDF library
+- Import PDF files into private app storage.
+- Store document metadata and reading progress.
+- Organize with folders and tags.
+- Favorite and pin documents.
+- Search by file name and extracted PDF text.
+- Recent activity tracking.
+- Trash, restore and automatic purge after 30 days.
 
-## Backend
+## Reading and markup
+- PDF rendering through `pdfrx`.
+- Bookmarks.
+- Annotation model supports highlight, pen, line, rectangle, circle, stamp, text and note types.
 
-- Authentication and profile endpoints.
-- Document, folder, tag, bookmark, annotation, and synchronization endpoints.
-- PDF operations, subscription, and Pro endpoints.
-- H2 for local development or PostgreSQL through the `postgres` profile.
+## PDF services
+- Page rendering to image.
+- JPEG and PNG output helpers.
+- PDF assembly from rendered pages.
+- Split ranges and outline-derived page ranges.
+- Convert selected pages to images and ZIP them.
+- Convert images to PDF.
+- Text overlay helper.
 
-For authoritative behavior and setup, refer to the implementation and tests in
-`frontend/` and `backend/`, plus the API and setup guides under `docs/`.
+## Data and privacy
+- Local SQLite metadata persistence.
+- Native local file storage and browser blob storage.
+- Offline text indexing.
+- Metadata JSON export (not a complete file backup).
+
+## Not currently implemented in supplied source
+- Backend server or REST API.
+- Cloud sync / multi-device sync.
+- Cloud backup.
+- User accounts or server-side RBAC.
+- Admin dashboard.
+- Biometric authentication.

@@ -24,7 +24,4 @@ Choose an available theme. If configuring a PIN, remember it: the current code d
 The repository provides a metadata JSON export. It does not include the original PDF files, so keep separate copies of important PDFs.
 
 ## Administrator manual
-This manual covers the Flutter client and does not describe backend operations.
-There is no separate administrator UI in the client. For backend endpoints and
-access controls, refer to the [API documentation](04_API_DOCUMENTATION.md); do
-not infer server-side administration capabilities from this user guide.
+There is no administrator account, admin console, user management, role management or backend administration in the current code. The `backend/` tree is a future scaffold only. Do not use this document as evidence of implemented admin capabilities.

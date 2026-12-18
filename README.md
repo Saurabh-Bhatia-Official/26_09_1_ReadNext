@@ -1,70 +1,39 @@
-# ReadNext
+# ReadNext — Read. Manage. Move Forward.
 
-ReadNext is an offline-first PDF management app with a Flutter client and an
-optional Spring Boot REST API. The client keeps its library and PDF operations
-local; the API provides account, library, sync, subscription, and PDF endpoints
-when configured.
+ReadNext is a complete full-stack, offline-first PDF management and productivity suite featuring all **50 modules** (35 Free + 15 Pro), built with **Flutter (Material Design 3)**, **Java 21 / Spring Boot 3.4**, **SQLite**, and **PostgreSQL**.
 
-## Repository layout
+## Project Layout
+- `frontend/` — Flutter client (mobile, tablet, desktop, web) with `assets/images/readnext_logo.jpg`
+- `backend/` — Java 21 / Spring Boot REST API with Flyway migrations, Spring Security JWT, and Apache PDFBox 3.0.3
+- `database/` — SQLite (`database/sqlite/V1__init.sql`) and PostgreSQL (`database/postgresql/V1__init.sql`) schemas
+- `docs/` — Complete architecture, database ER diagram, API, sync, security, and setup documentation
 
-- `frontend/` — canonical Flutter app, assets, platform runners, and tests.
-- `backend/` — Java 21 / Spring Boot 3.4 API and Flyway migrations.
-- `database/` — SQLite and PostgreSQL reference schemas.
-- `docs/` — architecture, API, database, setup, and operations documentation.
-- `playstore/` — store, privacy, and release materials.
-- `scripts/` — reserved for repository-level helper scripts.
-
-See [PROJECT_STRUCTURE.md](PROJECT_STRUCTURE.md) for the source tree details.
-
-## Run locally
-
-Start the backend with the default file-backed H2 database:
-
+## Run Backend (Java 21 / Spring Boot)
+Default local H2 mode:
 ```powershell
 cd backend
 .\mvnw.cmd spring-boot:run
 ```
-
-The API listens on `http://localhost:8086`; its health endpoint is
-`http://localhost:8086/api/health`.
-
-In another terminal, run the Flutter app:
-
+PostgreSQL mode (database `readnext`):
 ```powershell
-cd frontend
-flutter pub get
-flutter run -d chrome --web-port=8085 --dart-define=READNEXT_API_URL=http://localhost:8086/api
+$env:SPRING_PROFILES_ACTIVE="postgres"
+$env:DATABASE_URL="jdbc:postgresql://localhost:5432/readnext"
+$env:DATABASE_USER="postgres"
+$env:DATABASE_PASSWORD="your-password"
+$env:READNEXT_TOKEN_SECRET="replace-with-random-32-plus-byte-secret"
+.\mvnw.cmd spring-boot:run
 ```
-
-Web and desktop builds default to the local API URL. Android emulator builds
-default to `http://10.0.2.2:8086/api`; physical devices need a reachable host URL
-passed with `--dart-define=READNEXT_API_URL=...`. Use HTTPS for deployed builds.
-
-## PostgreSQL and containers
-
-The root `docker-compose.yml` runs PostgreSQL and builds the backend image:
-
-```powershell
-docker compose up --build
-```
-
-Its default credentials and token secret are for local development only. Set
-`POSTGRES_USER`, `POSTGRES_PASSWORD`, `READNEXT_TOKEN_SECRET`, and
-`READNEXT_CORS_ORIGINS` explicitly before using a non-local environment.
-
-## Verify
-
-```powershell
-cd frontend
-flutter pub get
-flutter analyze
-flutter test
-```
-
+Backend tests:
 ```powershell
 cd backend
 .\mvnw.cmd test
 ```
 
-GitHub Actions runs the Flutter checks and backend tests on pushes and pull
-requests.
+## Run Frontend (Flutter)
+```powershell
+cd frontend
+flutter pub get
+flutter analyze
+flutter test
+flutter run -d chrome --web-port=8085 --dart-define=READNEXT_API_URL=http://localhost:8086/api
+```
