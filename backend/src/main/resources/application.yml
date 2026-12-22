@@ -1,0 +1,51 @@
+server:
+  port: ${PORT:8086}
+
+spring:
+  application:
+    name: readnext-backend
+  config:
+    # Load backend/.env or project-root .env when present (dev convenience; OS env vars still win)
+    import: optional:file:./.env[.properties],optional:file:../.env[.properties]
+  datasource:
+    url: ${DATABASE_URL:jdbc:h2:file:./data/readnext;DB_CLOSE_DELAY=-1;MODE=PostgreSQL}
+    username: ${DATABASE_USER:sa}
+    password: ${DATABASE_PASSWORD:}
+    driver-class-name: ${DATABASE_DRIVER:org.h2.Driver}
+    hikari:
+      maximum-pool-size: 10
+      minimum-idle: 2
+      connection-timeout: 15000
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    open-in-view: false
+    properties:
+      hibernate:
+        jdbc:
+          batch_size: 25
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+  servlet:
+    multipart:
+      max-file-size: 50MB
+      max-request-size: 100MB
+
+readnext:
+  security:
+    jwt-secret: ${READNEXT_TOKEN_SECRET:readnext-local-dev-secret-key-change-before-production-32bytes}
+    jwt-expiration-seconds: 86400
+  cors:
+    allowed-origins: ${READNEXT_CORS_ORIGINS:http://localhost:8085,http://127.0.0.1:8085,http://localhost:*,http://127.0.0.1:*}
+  pdf:
+    signing:
+      keystore-path: ${READNEXT_PDF_SIGNING_KEYSTORE_PATH:}
+      keystore-password: ${READNEXT_PDF_SIGNING_KEYSTORE_PASSWORD:}
+      key-alias: ${READNEXT_PDF_SIGNING_KEY_ALIAS:}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info

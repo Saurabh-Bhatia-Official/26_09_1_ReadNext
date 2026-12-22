@@ -1,0 +1,17 @@
+
+# Flutter generated files
+frontend/build/
+frontend/.dart_tool/
+frontend/.flutter-plugins
+frontend/.flutter-plugins-dependencies
+
+# Java generated files
+backend/target/
+
+# Local databases
+backend/data/*.mv.db
+backend/data/*.trace.db
+
+# IDE files
+.idea/
+.vscode/
