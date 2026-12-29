@@ -19,6 +19,7 @@ import '../../../state/zoom_provider.dart';
 import '../dialogs/document_properties_dialog.dart';
 import '../dialogs/go_to_page_dialog.dart';
 import '../dialogs/quick_tools_dialog.dart';
+import '../tools/tool_common.dart';
 
 class MainToolbar extends ConsumerStatefulWidget {
   const MainToolbar({super.key});
@@ -101,10 +102,13 @@ class _MainToolbarState extends ConsumerState<MainToolbar> {
                   visualDensity: VisualDensity.compact,
                   onPressed: () async {
                     final picked = await FileService.pickPdfFileWithData();
-                    if (picked != null) {
-                      await ref
-                          .read(documentProvider.notifier)
-                          .openPickedPdf(picked);
+                    if (picked != null && context.mounted) {
+                      await openPdfInViewer(
+                        context,
+                        ref,
+                        picked: picked,
+                        switchToViewerTab: false,
+                      );
                     }
                   },
                 ),
@@ -789,45 +793,19 @@ class _MainToolbarState extends ConsumerState<MainToolbar> {
     if (docState.currentBytes == null) return;
 
     try {
-      final exportedBytes = await PdfExportService.exportAnnotatedPdf(
-        originalBytes: docState.currentBytes!,
-        annotations: annotations,
-      );
-
-      final docTitle = docState.metadata.title.isNotEmpty
-          ? docState.metadata.title
-          : 'document.pdf';
-
-      if (!kIsWeb &&
-          !saveAs &&
-          docState.currentPath != null &&
-          docState.currentPath!.isNotEmpty) {
-        await PdfExportService.saveToDisk(exportedBytes, docState.currentPath!);
-        if (context.mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text(
-                'Document successfully saved to ${docState.currentPath}',
-              ),
-            ),
-          );
-        }
-      } else {
-        final savedPath = await FileService.savePdfFile(
-          fileName: docTitle.endsWith('.pdf') ? docTitle : '$docTitle.pdf',
-          bytes: exportedBytes,
+      final savedPath = await ref
+          .read(documentProvider.notifier)
+          .saveCurrentDocument(annotations: annotations, saveAs: saveAs);
+      if (savedPath != null && context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Document saved to $savedPath')),
         );
-        if (savedPath != null && context.mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('Document saved to $savedPath')),
-          );
-        }
       }
     } catch (e) {
       if (context.mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text('Failed to save document: $e')));
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Failed to save document: $e')),
+        );
       }
     }
   }

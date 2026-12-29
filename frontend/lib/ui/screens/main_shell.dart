@@ -12,6 +12,7 @@ import '../../../state/queue_provider.dart';
 import '../../../state/settings_provider.dart';
 import '../../../state/shell_nav_provider.dart';
 import '../widgets/dialogs/premium_upgrade_dialog.dart';
+import '../widgets/tools/tool_common.dart';
 import 'global_search_screen.dart';
 import 'home_dashboard_screen.dart';
 import 'processing_queue_screen.dart';
@@ -456,11 +457,12 @@ class _MainShellState extends ConsumerState<MainShell> {
                         onPressed: () async {
                           final picked =
                               await FileService.pickPdfFileWithData();
-                          if (picked != null) {
-                            await ref
-                                .read(documentProvider.notifier)
-                                .openPickedPdf(picked);
-                            ref.read(shellNavProvider.notifier).select(2);
+                          if (picked != null && context.mounted) {
+                            await openPdfInViewer(
+                              context,
+                              ref,
+                              picked: picked,
+                            );
                           }
                         },
                       ),

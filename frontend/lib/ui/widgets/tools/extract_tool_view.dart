@@ -1,7 +1,6 @@
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
@@ -201,66 +200,26 @@ class _ExtractToolViewState extends ConsumerState<ExtractToolView> {
         throw StateError('No images were produced from the selected pages.');
       }
       final ext = _imageFormatPng ? 'png' : 'jpg';
-      final String target;
-      if (kIsWeb) {
-        if (images.length == 1) {
-          final name =
-              'Page_${images.first.pageNumber.toString().padLeft(3, '0')}.$ext';
-          target =
-              await FileService.saveExportFile(
-                fileName: name,
-                bytes: images.first.bytes,
-                extension: ext,
-                mimeType: _imageFormatPng ? 'image/png' : 'image/jpeg',
-                dialogTitle: 'Download Extracted Image',
-              ) ??
-              name;
-        } else {
-          target =
-              await FileService.saveZipArchive(
-                zipFileName:
-                    'ReadNext_Images_${DateTime.now().millisecondsSinceEpoch}.zip',
-                entries: [
-                  for (final image in images)
-                    (
-                      name:
-                          'Page_${image.pageNumber.toString().padLeft(3, '0')}.$ext',
-                      bytes: image.bytes,
-                    ),
-                ],
-                dialogTitle: 'Download Extracted Images (.zip)',
-              ) ??
-              'ExtractedImages.zip';
-        }
-      } else {
-        String? folderPath;
-        try {
-          final picked = await FilePicker.pickDirectory(
-            dialogTitle: 'Choose a folder for extracted images',
-          );
-          final pickedPath = picked == null
-              ? null
-              : (picked.scheme == 'file' ? picked.toFilePath() : picked.path);
-          if (pickedPath != null && pickedPath.isNotEmpty) {
-            final stamp = DateTime.now().millisecondsSinceEpoch;
-            folderPath = p.join(pickedPath, 'ReadNext_Images_$stamp');
-          }
-        } catch (_) {}
-        if (folderPath == null) {
-          final docDir = await getApplicationDocumentsDirectory();
-          folderPath = p.join(
-            docDir.path,
-            'ReadNext_Images_${DateTime.now().millisecondsSinceEpoch}',
+      final imageEntries = [
+        for (final image in images)
+          (
+            fileName: 'Page_${image.pageNumber.toString().padLeft(3, '0')}.$ext',
+            bytes: image.bytes,
+          ),
+      ];
+      final target = await FileService.saveConvertedImages(
+        images: imageEntries,
+        formatExtension: ext,
+      );
+      if (target == null) {
+        if (mounted) {
+          setState(() => _images = images);
+          showToolSnack(
+            context,
+            'Images extracted (${images.length}). Save cancelled.',
           );
         }
-        final folder = Directory(folderPath);
-        await folder.create(recursive: true);
-        for (final image in images) {
-          final name =
-              'Page_${image.pageNumber.toString().padLeft(3, '0')}.$ext';
-          await File(p.join(folder.path, name)).writeAsBytes(image.bytes);
-        }
-        target = folder.path;
+        return;
       }
       await ActivityLogService.add(
         operation: 'Extract Images',

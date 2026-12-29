@@ -1263,11 +1263,16 @@ class _HomeDashboardScreenState extends ConsumerState<HomeDashboardScreen> {
                             onPressed: () async {
                               final picked =
                                   await FileService.pickPdfFileWithData();
-                              if (picked != null) {
-                                await ref
-                                    .read(documentProvider.notifier)
-                                    .openPickedPdf(picked);
-                                widget.onNavigateTab?.call(2); // Viewer
+                              if (picked != null && context.mounted) {
+                                final opened = await openPdfInViewer(
+                                  context,
+                                  ref,
+                                  picked: picked,
+                                  switchToViewerTab: false,
+                                );
+                                if (opened) {
+                                  widget.onNavigateTab?.call(2);
+                                }
                               }
                             },
                           ),
@@ -1530,8 +1535,16 @@ class _HomeDashboardScreenState extends ConsumerState<HomeDashboardScreen> {
         clipBehavior: Clip.antiAlias,
         child: InkWell(
           onTap: () async {
-            await ref.read(documentProvider.notifier).openFile(doc.path);
-            widget.onNavigateTab?.call(2); // Viewer
+            final opened = await openPdfInViewer(
+              context,
+              ref,
+              path: doc.path,
+              name: doc.title,
+              switchToViewerTab: false,
+            );
+            if (opened) {
+              widget.onNavigateTab?.call(2); // Viewer
+            }
           },
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),

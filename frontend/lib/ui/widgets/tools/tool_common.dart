@@ -9,8 +9,10 @@ import '../../../core/services/pdf_text_extractor.dart';
 import '../../../services/activity_log_service.dart';
 import '../../../services/file_service.dart';
 import '../../../services/library_service.dart';
+import '../../../services/pdf/pdf_security_service.dart';
 import '../../../state/document_provider.dart';
 import '../../../state/shell_nav_provider.dart';
+import '../dialogs/password_prompt_dialog.dart';
 
 /// Shows a consistent snack bar for tool results.
 void showToolSnack(
@@ -52,31 +54,80 @@ int readPdfPageCount(Uint8List bytes) {
   }
 }
 
-/// Opens a PDF in the main Viewer tab and returns to the shell.
-Future<void> openPdfInViewer(
+/// Opens a PDF in the main Viewer tab and returns to the shell, prompting
+/// for a document password whenever the file is encrypted.
+Future<bool> openPdfInViewer(
   BuildContext context,
   WidgetRef ref, {
   LibraryItem? item,
+  PickedPdfFile? picked,
   String? path,
   Uint8List? bytes,
   String? name,
+  bool switchToViewerTab = true,
 }) async {
   final notifier = ref.read(documentProvider.notifier);
-  if (item != null) {
-    await notifier.openLibraryItem(item);
-  } else if (!kIsWeb && path != null && await File(path).exists()) {
-    await notifier.openFile(path);
-  } else if (bytes != null) {
-    await notifier.openBytes(bytes, name: name ?? 'Document.pdf');
-  } else {
-    await notifier.openSample();
+  final displayName =
+      name ??
+      picked?.name ??
+      item?.title ??
+      (path != null ? FileService.getFileName(path) : 'Document.pdf');
+
+  String? password;
+  for (int attempt = 0; attempt < 5; attempt++) {
+    try {
+      if (item != null) {
+        await notifier.openLibraryItem(item, password: password);
+      } else if (picked != null) {
+        await notifier.openPickedPdf(picked, password: password);
+      } else if (!kIsWeb && path != null && await File(path).exists()) {
+        await notifier.openFile(path, password: password);
+      } else if (bytes != null) {
+        await notifier.openBytes(
+          bytes,
+          name: displayName,
+          password: password,
+        );
+      } else {
+        await notifier.openSample();
+      }
+      if (switchToViewerTab) {
+        ref.read(shellNavProvider.notifier).select(2);
+        if (context.mounted) {
+          final nav = Navigator.of(context);
+          if (nav.canPop()) nav.popUntil((route) => route.isFirst);
+        }
+      }
+      return true;
+    } catch (e) {
+      if (!DocumentNotifier.isPasswordError(e)) {
+        if (context.mounted) {
+          showToolSnack(context, 'Unable to open "$displayName": $e', isError: true);
+        }
+        return false;
+      }
+      if (!context.mounted) return false;
+      if (password != null) {
+        showToolSnack(
+          context,
+          'Incorrect password for "$displayName". Please try again.',
+          isError: true,
+        );
+      }
+      final entered = await PasswordPromptDialog.show(context, displayName);
+      if (entered == null) {
+        // User cancelled password prompt; clear stale error state.
+        return false;
+      }
+      password = entered;
+    }
   }
-  ref.read(shellNavProvider.notifier).select(2);
-  if (context.mounted) {
-    final nav = Navigator.of(context);
-    if (nav.canPop()) nav.popUntil((route) => route.isFirst);
-  }
+  return false;
 }
+
+/// Checks if raw PDF bytes indicate encryption, for immediate validation.
+bool isPdfEncryptedQuick(Uint8List bytes) =>
+    PdfSecurityService.inspectPermissions(bytes).encrypted;
 
 /// Saves tool output through the native save dialog, records it in the
 /// activity history and shows a snack bar with quick actions.

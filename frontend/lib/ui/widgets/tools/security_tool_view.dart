@@ -1,7 +1,9 @@
+import 'dart:async';
 import 'dart:typed_data';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../../core/errors/app_error.dart';
 import '../../../services/activity_log_service.dart';
 import '../../../services/file_service.dart';
 import '../../../services/pdf/pdf_security_service.dart';
@@ -326,8 +328,23 @@ class _SecurityToolViewState extends ConsumerState<SecurityToolView> with Single
     final bytes = _protectBytes;
     if (_protectFilePath == null || bytes == null) return;
     final password = _userPasswordController.text.trim();
-    if (password.isEmpty) {
-      showToolSnack(context, 'Please enter a password', isError: true);
+    final ownerPwd = _ownerPasswordController.text.trim();
+    if (password.isEmpty && ownerPwd.isEmpty) {
+      showToolSnack(
+        context,
+        'Please enter a user or owner password.',
+        isError: true,
+      );
+      return;
+    }
+
+    final existing = PdfSecurityService.inspectPermissions(bytes);
+    if (existing.encrypted) {
+      showToolSnack(
+        context,
+        'This PDF is already password-protected. Unlock it first before applying new protection.',
+        isError: true,
+      );
       return;
     }
 
@@ -343,7 +360,7 @@ class _SecurityToolViewState extends ConsumerState<SecurityToolView> with Single
       );
 
       Uint8List protectedBytes;
-      String modeLabel = 'ReadNext 128-bit Protection';
+      String modeLabel = '128-bit Standard PDF Encryption (RC4)';
       final engine = ref.read(pdfEngineProvider);
       if (ref.read(apiClientProvider).hasToken) {
         try {
@@ -351,21 +368,27 @@ class _SecurityToolViewState extends ConsumerState<SecurityToolView> with Single
             pdfBytes: bytes,
             fileName: fileName,
             userPassword: password,
-            ownerPassword: _ownerPasswordController.text.trim().isNotEmpty
-                ? _ownerPasswordController.text.trim()
-                : password,
+            ownerPassword: ownerPwd.isNotEmpty ? ownerPwd : password,
             allowPrint: _allowPrinting,
             allowCopy: _allowCopying,
             allowModify: _allowModifying,
           );
           modeLabel = '128-bit Standard PDF Encryption (PDFBox)';
-        } catch (_) {
+        } on TimeoutException {
           protectedBytes = await PdfSecurityService.protectPdf(
             pdfBytes: bytes,
             password: password,
-            ownerPassword: _ownerPasswordController.text.trim().isNotEmpty
-                ? _ownerPasswordController.text.trim()
-                : null,
+            ownerPassword: ownerPwd.isNotEmpty ? ownerPwd : null,
+            permissions: permissions,
+          );
+        } on AppError {
+          rethrow;
+        } catch (e) {
+          // Offline or transport failure: fall back to local RC4-128 encryption.
+          protectedBytes = await PdfSecurityService.protectPdf(
+            pdfBytes: bytes,
+            password: password,
+            ownerPassword: ownerPwd.isNotEmpty ? ownerPwd : null,
             permissions: permissions,
           );
         }
@@ -373,14 +396,16 @@ class _SecurityToolViewState extends ConsumerState<SecurityToolView> with Single
         protectedBytes = await PdfSecurityService.protectPdf(
           pdfBytes: bytes,
           password: password,
-          ownerPassword: _ownerPasswordController.text.trim().isNotEmpty
-              ? _ownerPasswordController.text.trim()
-              : null,
+          ownerPassword: ownerPwd.isNotEmpty ? ownerPwd : null,
           permissions: permissions,
         );
       }
 
-      final outName = '${fileName.replaceAll('.pdf', '')}_protected.pdf';
+      final baseName = fileName.replaceAll(
+        RegExp(r'\.pdf$', caseSensitive: false),
+        '',
+      );
+      final outName = '${baseName}_protected.pdf';
       final savePath = await FileService.savePdfFile(
         fileName: outName,
         bytes: protectedBytes,
@@ -395,7 +420,20 @@ class _SecurityToolViewState extends ConsumerState<SecurityToolView> with Single
           outputPath: savePath,
         );
         if (!mounted) return;
-        showToolSnack(context, 'Protected PDF saved ($modeLabel) to $savePath');
+        showToolSnack(
+          context,
+          'Protected PDF saved ($modeLabel) to $savePath',
+          action: SnackBarAction(
+            label: 'Open',
+            onPressed: () => openPdfInViewer(
+              context,
+              ref,
+              path: kIsWeb ? null : savePath,
+              bytes: protectedBytes,
+              name: outName,
+            ),
+          ),
+        );
       }
     } catch (e) {
       if (mounted) showToolSnack(context, 'Protect failed: $e', isError: true);
@@ -411,7 +449,17 @@ class _SecurityToolViewState extends ConsumerState<SecurityToolView> with Single
     if (pass.isEmpty) {
       showToolSnack(
         context,
-        'Please enter the document password',
+        'Please enter the document password.',
+        isError: true,
+      );
+      return;
+    }
+
+    final info = PdfSecurityService.inspectPermissions(bytes);
+    if (!info.encrypted) {
+      showToolSnack(
+        context,
+        'This PDF is not password protected.',
         isError: true,
       );
       return;
@@ -422,13 +470,21 @@ class _SecurityToolViewState extends ConsumerState<SecurityToolView> with Single
     try {
       final fileName = FileService.getFileName(_unlockFilePath!);
       Uint8List unlockedBytes;
-      final info = PdfSecurityService.inspectPermissions(bytes);
       if (info.standardEncryption && ref.read(apiClientProvider).hasToken) {
-        unlockedBytes = await ref.read(pdfEngineProvider).unlockPdfOnline(
-              pdfBytes: bytes,
-              fileName: fileName,
-              password: pass,
-            );
+        try {
+          unlockedBytes = await ref.read(pdfEngineProvider).unlockPdfOnline(
+                pdfBytes: bytes,
+                fileName: fileName,
+                password: pass,
+              );
+        } on AppError {
+          rethrow;
+        } catch (_) {
+          unlockedBytes = await PdfSecurityService.removePassword(
+            protectedBytes: bytes,
+            password: pass,
+          );
+        }
       } else {
         unlockedBytes = await PdfSecurityService.removePassword(
           protectedBytes: bytes,
@@ -436,7 +492,11 @@ class _SecurityToolViewState extends ConsumerState<SecurityToolView> with Single
         );
       }
 
-      final outName = '${fileName.replaceAll('.pdf', '')}_unlocked.pdf';
+      final baseName = fileName.replaceAll(
+        RegExp(r'\.pdf$', caseSensitive: false),
+        '',
+      );
+      final outName = '${baseName}_unlocked.pdf';
       final savePath = await FileService.savePdfFile(
         fileName: outName,
         bytes: unlockedBytes,

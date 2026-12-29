@@ -332,10 +332,16 @@ public class PdfOperationsServiceImpl implements PdfOperationsService {
             boolean allowCopy,
             boolean allowModify
     ) {
+        if (pdfBytes == null || pdfBytes.length == 0) {
+            throw ApiException.badRequest("EMPTY_PDF", "PDF file is empty");
+        }
         if ((ownerPassword == null || ownerPassword.isBlank()) && (userPassword == null || userPassword.isBlank())) {
             throw ApiException.badRequest("PASSWORD_REQUIRED", "At least a user or owner password is required");
         }
         try (PDDocument doc = Loader.loadPDF(pdfBytes); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            if (doc.isEncrypted()) {
+                throw ApiException.badRequest("ALREADY_ENCRYPTED", "This PDF is already encrypted. Unlock it before changing security settings.");
+            }
             AccessPermission ap = new AccessPermission();
             ap.setCanPrint(allowPrint);
             ap.setCanPrintFaithful(allowPrint);
@@ -351,6 +357,8 @@ public class PdfOperationsServiceImpl implements PdfOperationsService {
             doc.protect(spp);
             doc.save(out);
             return out.toByteArray();
+        } catch (ApiException e) {
+            throw e;
         } catch (Exception e) {
             throw ApiException.badRequest("PROTECT_FAILED", "Failed to protect PDF: " + e.getMessage());
         }
@@ -358,11 +366,39 @@ public class PdfOperationsServiceImpl implements PdfOperationsService {
 
     @Override
     public byte[] unlock(byte[] pdfBytes, String password) {
-        try (PDDocument doc = Loader.loadPDF(pdfBytes, password == null ? "" : password);
+        if (pdfBytes == null || pdfBytes.length == 0) {
+            throw ApiException.badRequest("EMPTY_PDF", "PDF file is empty");
+        }
+        if (password == null || password.isBlank()) {
+            throw ApiException.badRequest("PASSWORD_REQUIRED", "Password is required to unlock the PDF");
+        }
+        try (PDDocument doc = Loader.loadPDF(pdfBytes, password);
              ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            if (!doc.isEncrypted()) {
+                throw ApiException.badRequest("NOT_ENCRYPTED", "This PDF is not password protected");
+            }
+            // If opened with an empty user password (permission-only protection),
+            // verify owner permission before removing restrictions.
+            AccessPermission currentPerm = doc.getCurrentAccessPermission();
+            if (currentPerm != null && !currentPerm.isOwnerPermission()) {
+                try (PDDocument noPwdProbe = Loader.loadPDF(pdfBytes, "")) {
+                    if (noPwdProbe.isEncrypted()) {
+                        throw ApiException.badRequest(
+                                "OWNER_PASSWORD_REQUIRED",
+                                "Owner password is required to remove permission restrictions from this PDF"
+                        );
+                    }
+                } catch (ApiException ae) {
+                    throw ae;
+                } catch (Exception ignored) {
+                    // User password was required to open the PDF, so supplying the user password succeeded.
+                }
+            }
             doc.setAllSecurityToBeRemoved(true);
             doc.save(out);
             return out.toByteArray();
+        } catch (ApiException e) {
+            throw e;
         } catch (Exception e) {
             throw ApiException.badRequest("UNLOCK_FAILED", "Invalid password or unable to decrypt PDF: " + e.getMessage());
         }

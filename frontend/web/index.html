@@ -33,24 +33,34 @@
   <link rel="manifest" href="manifest.json">
 </head>
 <body>
-  <script src='https://cdn.jsdelivr.net/npm/pdfjs-dist@4.6.82/build/pdf.min.mjs' type='module'></script>
-  <script type='module'>
-  var { pdfjsLib } = globalThis;
-  pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.6.82/build/pdf.worker.mjs';
-
-  var pdfRenderOptions = {
-    cMapUrl: 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.6.82/cmaps/',
-    cMapPacked: true,
-  }
+  <script type="module">
+    try {
+      const cdnBase = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.6.82';
+      const unpkgBase = 'https://unpkg.com/pdfjs-dist@4.6.82';
+      let activeBase = cdnBase;
+      let pdfjs;
+      try {
+        pdfjs = await import(`${cdnBase}/build/pdf.min.mjs`);
+      } catch (_) {
+        activeBase = unpkgBase;
+        pdfjs = await import(`${unpkgBase}/build/pdf.min.mjs`);
+      }
+      const lib = pdfjs?.default ?? pdfjs ?? globalThis.pdfjsLib;
+      if (lib) {
+        globalThis.pdfjsLib = lib;
+        lib.GlobalWorkerOptions.workerSrc = `${activeBase}/build/pdf.worker.mjs`;
+      }
+      globalThis.pdfRenderOptions = {
+        cMapUrl: `${activeBase}/cmaps/`,
+        cMapPacked: true,
+      };
+    } catch (e) {
+      console.warn('Failed to initialize pdfjs-dist:', e);
+    }
+    const flutterScript = document.createElement('script');
+    flutterScript.src = 'flutter_bootstrap.js';
+    flutterScript.async = true;
+    document.body.appendChild(flutterScript);
   </script>
-  <!--
-    You can customize the "flutter_bootstrap.js" script.
-    This is useful to provide a custom configuration to the Flutter loader
-    or to give the user feedback during the initialization process.
-
-    For more details:
-    * https://docs.flutter.dev/platform-integration/web/initialization
-  -->
-  <script src="flutter_bootstrap.js" async></script>
 </body>
 </html>

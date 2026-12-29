@@ -4,10 +4,10 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
-import 'package:path_provider/path_provider.dart';
 import '../../../services/activity_log_service.dart';
 import '../../../services/file_service.dart';
 import '../../../services/pdf/pdf_converter_service.dart';
+import '../../../services/pdf/pdf_organizer_service.dart';
 import '../../../state/document_provider.dart';
 import '../../../state/queue_provider.dart';
 import 'tool_common.dart';
@@ -28,7 +28,11 @@ class _ConverterToolViewState extends ConsumerState<ConverterToolView>
   String? _pdfToImgPath;
   Uint8List? _pdfToImgBytes;
   String _imgFormat = 'png';
+  double _imgQualityScale = 2.0;
+  final TextEditingController _imgPageRangeController = TextEditingController();
+  double _pdfToImgProgress = 0.0;
   bool _isConvertingPdfToImg = false;
+  bool _cancelPdfToImgRequested = false;
   List<ConvertedImage> _convertedImages = const [];
   String? _imagesOutputTarget;
 
@@ -79,6 +83,7 @@ class _ConverterToolViewState extends ConsumerState<ConverterToolView>
   @override
   void dispose() {
     _tabController.dispose();
+    _imgPageRangeController.dispose();
     super.dispose();
   }
 
@@ -214,18 +219,68 @@ class _ConverterToolViewState extends ConsumerState<ConverterToolView>
                         style: const TextStyle(fontWeight: FontWeight.bold),
                       ),
                       selected: _imgFormat == fmt,
-                      onSelected: (val) => setState(() => _imgFormat = fmt),
+                      onSelected: _isConvertingPdfToImg
+                          ? null
+                          : (val) => setState(() => _imgFormat = fmt),
                     ),
                   );
                 }).toList(),
               ),
+              const SizedBox(height: 16),
+              Text(
+                'Resolution Quality',
+                style: theme.textTheme.titleSmall?.copyWith(
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 10,
+                children: const [
+                  (label: 'Standard (1x)', scale: 1.0),
+                  (label: 'High (2x)', scale: 2.0),
+                  (label: 'Print (3x)', scale: 3.0),
+                ].map((opt) {
+                  return ChoiceChip(
+                    label: Text(opt.label),
+                    selected: _imgQualityScale == opt.scale,
+                    onSelected: _isConvertingPdfToImg
+                        ? null
+                        : (_) => setState(() => _imgQualityScale = opt.scale),
+                  );
+                }).toList(),
+              ),
+              const SizedBox(height: 16),
+              TextField(
+                controller: _imgPageRangeController,
+                enabled: !_isConvertingPdfToImg,
+                decoration: const InputDecoration(
+                  labelText: 'Page Range (optional)',
+                  hintText: 'Leave empty for all pages, or e.g. 1-3, 5',
+                  border: OutlineInputBorder(),
+                  isDense: true,
+                ),
+              ),
               const SizedBox(height: 24),
               if (_isConvertingPdfToImg) ...[
-                const LinearProgressIndicator(),
+                LinearProgressIndicator(
+                  value: _pdfToImgProgress > 0 ? _pdfToImgProgress : null,
+                ),
                 const SizedBox(height: 8),
-                const Text(
-                  'Extracting pages to images...',
-                  textAlign: TextAlign.center,
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text(
+                      'Converting pages (${(_pdfToImgProgress * 100).round()}%)...',
+                    ),
+                    TextButton.icon(
+                      icon: const Icon(Icons.cancel_outlined, size: 18),
+                      label: const Text('Cancel'),
+                      onPressed: () {
+                        setState(() => _cancelPdfToImgRequested = true);
+                      },
+                    ),
+                  ],
                 ),
                 const SizedBox(height: 16),
               ],
@@ -242,14 +297,26 @@ class _ConverterToolViewState extends ConsumerState<ConverterToolView>
               ),
               if (_convertedImages.isNotEmpty) ...[
                 const SizedBox(height: 20),
-                Text(
-                  'Converted ${_convertedImages.length} page image(s)'
-                  '${_imagesOutputTarget != null ? ' · $_imagesOutputTarget' : ''}',
-                  style: const TextStyle(fontWeight: FontWeight.w700),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        'Converted ${_convertedImages.length} page image(s)'
+                        '${_imagesOutputTarget != null ? ' · $_imagesOutputTarget' : ' · Not yet saved'}',
+                        style: const TextStyle(fontWeight: FontWeight.w700),
+                      ),
+                    ),
+                    if (_imagesOutputTarget == null)
+                      OutlinedButton.icon(
+                        icon: const Icon(Icons.save_alt, size: 18),
+                        label: const Text('Save All'),
+                        onPressed: _saveConvertedBatchAgain,
+                      ),
+                  ],
                 ),
                 const SizedBox(height: 10),
                 SizedBox(
-                  height: 130,
+                  height: 158,
                   child: ListView.separated(
                     scrollDirection: Axis.horizontal,
                     itemCount: _convertedImages.length,
@@ -259,7 +326,7 @@ class _ConverterToolViewState extends ConsumerState<ConverterToolView>
                       return Column(
                         children: [
                           Container(
-                            width: 84,
+                            width: 92,
                             height: 104,
                             decoration: BoxDecoration(
                               border: Border.all(color: theme.dividerColor),
@@ -275,9 +342,25 @@ class _ConverterToolViewState extends ConsumerState<ConverterToolView>
                             ),
                           ),
                           const SizedBox(height: 4),
-                          Text(
-                            im.fileName,
-                            style: const TextStyle(fontSize: 11),
+                          Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                im.fileName,
+                                style: const TextStyle(fontSize: 11),
+                              ),
+                              IconButton(
+                                tooltip: 'Save ${im.fileName}',
+                                icon: const Icon(Icons.download_outlined, size: 16),
+                                visualDensity: VisualDensity.compact,
+                                padding: EdgeInsets.zero,
+                                constraints: const BoxConstraints(
+                                  minWidth: 26,
+                                  minHeight: 26,
+                                ),
+                                onPressed: () => _saveSingleConvertedImage(im),
+                              ),
+                            ],
                           ),
                         ],
                       );
@@ -674,56 +757,71 @@ class _ConverterToolViewState extends ConsumerState<ConverterToolView>
     final Uint8List? bytes = _pdfToImgBytes ??
         (!kIsWeb ? await File(_pdfToImgPath!).readAsBytes() : null);
     if (bytes == null) return;
+
+    List<int>? selectedPages;
+    final rangeInput = _imgPageRangeController.text.trim();
+    if (rangeInput.isNotEmpty) {
+      final totalPages = readPdfPageCount(bytes);
+      if (totalPages > 0) {
+        selectedPages = PdfOrganizerService.parsePageList(
+          rangeInput,
+          totalPages,
+        );
+        if (selectedPages.isEmpty) {
+          if (mounted) {
+            showToolSnack(
+              context,
+              'Enter valid pages between 1 and $totalPages (e.g. 1-3, 5).',
+              isError: true,
+            );
+          }
+          return;
+        }
+      }
+    }
+
     setState(() {
       _isConvertingPdfToImg = true;
+      _cancelPdfToImgRequested = false;
+      _pdfToImgProgress = 0.0;
       _convertedImages = const [];
+      _imagesOutputTarget = null;
     });
 
     try {
       final images = await PdfConverterService.pdfToImages(
         pdfBytes: bytes,
         format: _imgFormat,
+        pageNumbers: selectedPages,
+        qualityScale: _imgQualityScale,
+        isCancelled: () => _cancelPdfToImgRequested,
+        onProgress: (p) {
+          if (mounted) setState(() => _pdfToImgProgress = p);
+        },
       );
 
-      String target;
-      if (kIsWeb) {
-        if (images.length == 1) {
-          target =
-              await FileService.saveExportFile(
-                fileName: images.first.fileName,
-                bytes: images.first.bytes,
-                extension: _imgFormat,
-                mimeType: _imgFormat == 'jpg' ? 'image/jpeg' : 'image/png',
-                dialogTitle: 'Download Page Image',
-              ) ??
-              images.first.fileName;
-        } else {
-          target =
-              await FileService.saveZipArchive(
-                zipFileName:
-                    'ReadNext_Images_${DateTime.now().millisecondsSinceEpoch}.zip',
-                entries: [
-                  for (final img in images)
-                    (name: img.fileName, bytes: img.bytes),
-                ],
-                dialogTitle: 'Download Page Images (.zip)',
-              ) ??
-              'Images.zip';
-        }
-      } else {
-        final appDocDir = await getApplicationDocumentsDirectory();
-        final folder = Directory(
-          p.join(
-            appDocDir.path,
-            'ReadNext_Images_${DateTime.now().millisecondsSinceEpoch}',
-          ),
-        );
-        await folder.create(recursive: true);
+      final target = await FileService.saveConvertedImages(
+        images: [
+          for (final img in images) (fileName: img.fileName, bytes: img.bytes),
+        ],
+        formatExtension: _imgFormat,
+      );
 
-        for (final img in images) {
-          await File(p.join(folder.path, img.fileName)).writeAsBytes(img.bytes);
+      if (mounted) {
+        setState(() {
+          _convertedImages = images;
+          _imagesOutputTarget = target;
+        });
+      }
+
+      if (target == null) {
+        if (mounted) {
+          showToolSnack(
+            context,
+            'Conversion finished (${images.length} image(s)). Save cancelled — use Save All or the download button on any page.',
+          );
         }
-        target = folder.path;
+        return;
       }
 
       await ActivityLogService.add(
@@ -735,13 +833,9 @@ class _ConverterToolViewState extends ConsumerState<ConverterToolView>
       );
 
       if (mounted) {
-        setState(() {
-          _convertedImages = images;
-          _imagesOutputTarget = target;
-        });
         showToolSnack(
           context,
-          'Extracted ${images.length} image(s) ($target)',
+          'Saved ${images.length} image(s) ($target)',
           action: kIsWeb
               ? null
               : SnackBarAction(
@@ -756,6 +850,64 @@ class _ConverterToolViewState extends ConsumerState<ConverterToolView>
       }
     } finally {
       if (mounted) setState(() => _isConvertingPdfToImg = false);
+    }
+  }
+
+  Future<void> _saveSingleConvertedImage(ConvertedImage image) async {
+    try {
+      final saved = await FileService.saveExportFile(
+        fileName: image.fileName,
+        bytes: image.bytes,
+        extension: image.format,
+        mimeType: image.format == 'jpg' ? 'image/jpeg' : 'image/png',
+        dialogTitle: 'Save ${image.fileName}',
+      );
+      if (saved != null && mounted) {
+        showToolSnack(
+          context,
+          'Saved ${image.fileName} to $saved',
+          action: kIsWeb
+              ? null
+              : SnackBarAction(
+                  label: 'Open Folder',
+                  onPressed: () => FileService.openFileOrFolder(saved),
+                ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        showToolSnack(context, 'Failed to save image: $e', isError: true);
+      }
+    }
+  }
+
+  Future<void> _saveConvertedBatchAgain() async {
+    if (_convertedImages.isEmpty) return;
+    try {
+      final target = await FileService.saveConvertedImages(
+        images: [
+          for (final img in _convertedImages)
+            (fileName: img.fileName, bytes: img.bytes),
+        ],
+        formatExtension: _imgFormat,
+      );
+      if (target != null && mounted) {
+        setState(() => _imagesOutputTarget = target);
+        showToolSnack(
+          context,
+          'Saved ${_convertedImages.length} image(s) ($target)',
+          action: kIsWeb
+              ? null
+              : SnackBarAction(
+                  label: 'Open Folder',
+                  onPressed: () => FileService.openFileOrFolder(target),
+                ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        showToolSnack(context, 'Save images failed: $e', isError: true);
+      }
     }
   }
 

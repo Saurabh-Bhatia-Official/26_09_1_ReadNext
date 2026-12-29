@@ -2,10 +2,10 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/utils/formatters.dart';
 import '../../../data/models/recent_document.dart';
-import '../../../state/document_provider.dart';
 import '../../../state/library_provider.dart';
 import '../../../state/settings_provider.dart';
 import '../widgets/common/motion.dart';
+import '../widgets/tools/tool_common.dart';
 
 class RecentFilesScreen extends ConsumerStatefulWidget {
   final void Function(int tabIndex)? onNavigateTab;
@@ -251,8 +251,16 @@ class _RecentFilesScreenState extends ConsumerState<RecentFilesScreen> {
             child: InkWell(
               borderRadius: BorderRadius.circular(14),
               onTap: () async {
-                await ref.read(documentProvider.notifier).openFile(doc.path);
-                widget.onNavigateTab?.call(2); // Viewer
+                final opened = await openPdfInViewer(
+                  context,
+                  ref,
+                  path: doc.path,
+                  name: doc.title,
+                  switchToViewerTab: false,
+                );
+                if (opened) {
+                  widget.onNavigateTab?.call(2); // Viewer
+                }
               },
               child: Padding(
                 padding: const EdgeInsets.symmetric(

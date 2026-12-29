@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math' as math;
 import 'dart:typed_data';
 import 'package:archive/archive.dart';
 import 'package:image/image.dart' as img_pkg;
@@ -53,60 +54,182 @@ class PdfTextLine {
   });
 }
 
+typedef PdfToImageRenderHook =
+    Future<List<ConvertedImage>> Function(
+      Uint8List pdfBytes,
+      String format,
+      List<int>? pageNumbers,
+      double qualityScale,
+      int jpegQuality,
+    );
+
 class PdfConverterService {
-  /// Converts PDF pages to rasterized images (PNG, JPG, etc.)
+  static bool _looksLikePdf(Uint8List bytes) {
+    if (bytes.length < 5) return false;
+    final limit = math.min(bytes.length, 1024);
+    final header = latin1.decode(bytes.sublist(0, limit), allowInvalid: true);
+    return header.contains('%PDF-');
+  }
+
+  /// Encodes a rasterized PNG page image to the requested output format ('png' or 'jpg').
+  static Uint8List encodePageImageBytes({
+    required Uint8List pngBytes,
+    required String format,
+    required int pageNumber,
+    int jpegQuality = 90,
+  }) {
+    if (pngBytes.isEmpty) {
+      throw StateError('Rendered image for page $pageNumber is empty.');
+    }
+    final fmt = format.trim().toLowerCase();
+    if (fmt == 'png') {
+      final decoded = img_pkg.decodePng(pngBytes);
+      if (decoded == null) {
+        throw FormatException(
+          'Rendered PNG bytes for page $pageNumber are invalid.',
+        );
+      }
+      return pngBytes;
+    }
+    if (fmt == 'jpg' || fmt == 'jpeg') {
+      final decoded = img_pkg.decodePng(pngBytes);
+      if (decoded == null) {
+        throw FormatException(
+          'Failed to decode page $pageNumber image for JPEG conversion.',
+        );
+      }
+      final q = jpegQuality.clamp(10, 100);
+      final encoded = Uint8List.fromList(img_pkg.encodeJpg(decoded, quality: q));
+      if (encoded.isEmpty) {
+        throw StateError('Failed to encode page $pageNumber as JPEG.');
+      }
+      return encoded;
+    }
+    throw ArgumentError.value(
+      format,
+      'format',
+      'Unsupported image output format. Use png or jpg.',
+    );
+  }
+
+  /// Converts PDF pages to rasterized images (PNG or JPG) with white background
+  /// preservation, bounded dimensions, proper resource cleanup, and cancellation support.
   static Future<List<ConvertedImage>> pdfToImages({
     required Uint8List pdfBytes,
     String format = 'png',
     List<int>? pageNumbers,
     double qualityScale = 2.0,
+    int jpegQuality = 90,
+    String? password,
+    bool Function()? isCancelled,
     void Function(double progress)? onProgress,
   }) async {
-    final doc = await pfx.PdfDocument.openData(pdfBytes);
-    final total = doc.pagesCount;
-    final List<ConvertedImage> result = [];
-
-    final targetPages = pageNumbers ?? List.generate(total, (i) => i + 1);
-    int count = 0;
-
-    for (final p in targetPages) {
-      if (p < 1 || p > total) continue;
-      final page = await doc.getPage(p);
-      final img = await page.render(
-        width: page.width * qualityScale,
-        height: page.height * qualityScale,
-        format: pfx.PdfPageImageFormat.png,
-        backgroundColor: '#FFFFFF',
+    if (pdfBytes.isEmpty) {
+      throw const FormatException('The selected PDF file is empty.');
+    }
+    if (!_looksLikePdf(pdfBytes)) {
+      throw const FormatException(
+        'The selected file is not a valid PDF document.',
       );
-      await page.close();
-
-      if (img != null) {
-        final fmt = format.toLowerCase();
-        Uint8List outBytes = img.bytes;
-        String actualExt = fmt;
-        if (fmt == 'jpg' || fmt == 'jpeg') {
-          final decoded = img_pkg.decodePng(img.bytes);
-          if (decoded != null) {
-            outBytes = Uint8List.fromList(
-              img_pkg.encodeJpg(decoded, quality: 90),
-            );
-          }
-          actualExt = fmt == 'jpeg' ? 'jpg' : fmt;
-        }
-        result.add(ConvertedImage(
-          pageNumber: p,
-          bytes: outBytes,
-          format: actualExt,
-          fileName: 'page_$p.$actualExt',
-        ));
-      }
-
-      count++;
-      if (onProgress != null) onProgress(count / targetPages.length);
     }
 
-    await doc.close();
-    return result;
+    final normalizedFmt = format.trim().toLowerCase();
+    if (normalizedFmt != 'png' &&
+        normalizedFmt != 'jpg' &&
+        normalizedFmt != 'jpeg') {
+      throw ArgumentError.value(
+        format,
+        'format',
+        'Unsupported image format "$format". Expected png or jpg.',
+      );
+    }
+    final actualExt = normalizedFmt == 'jpeg' ? 'jpg' : normalizedFmt;
+    final safeScale = qualityScale.clamp(0.5, 4.0).toDouble();
+
+    final doc = await pfx.PdfDocument.openData(pdfBytes, password: password);
+    try {
+      final total = doc.pagesCount;
+      if (total < 1) {
+        throw const FormatException('The selected PDF contains no pages.');
+      }
+
+      final targetPages = (pageNumbers == null || pageNumbers.isEmpty)
+          ? List<int>.generate(total, (i) => i + 1)
+          : pageNumbers.where((p) => p >= 1 && p <= total).toList();
+      if (targetPages.isEmpty) {
+        throw RangeError(
+          'Requested page numbers are outside valid range 1..$total.',
+        );
+      }
+
+      final padWidth = total.toString().length;
+      final List<ConvertedImage> result = [];
+      int count = 0;
+
+      for (final p in targetPages) {
+        if (isCancelled?.call() == true) {
+          throw StateError('PDF to image conversion was cancelled.');
+        }
+        final page = await doc.getPage(p);
+        pfx.PdfPageImage? img;
+        try {
+          if (!page.width.isFinite ||
+              !page.height.isFinite ||
+              page.width <= 0 ||
+              page.height <= 0) {
+            throw StateError('Page $p has invalid dimensions.');
+          }
+          double targetW = page.width * safeScale;
+          double targetH = page.height * safeScale;
+          const maxDim = 4096.0;
+          if (targetW > maxDim || targetH > maxDim) {
+            final ratio = targetW > targetH
+                ? maxDim / targetW
+                : maxDim / targetH;
+            targetW *= ratio;
+            targetH *= ratio;
+          }
+          targetW = targetW.clamp(64.0, maxDim).toDouble();
+          targetH = targetH.clamp(64.0, maxDim).toDouble();
+
+          img = await page.render(
+            width: targetW,
+            height: targetH,
+            format: pfx.PdfPageImageFormat.png,
+            backgroundColor: '#FFFFFF',
+          );
+        } finally {
+          await page.close();
+        }
+
+        if (img == null || img.bytes.isEmpty) {
+          throw StateError('Failed to render PDF page $p.');
+        }
+
+        final outBytes = encodePageImageBytes(
+          pngBytes: img.bytes,
+          format: actualExt,
+          pageNumber: p,
+          jpegQuality: jpegQuality,
+        );
+        final pageLabel = p.toString().padLeft(padWidth, '0');
+        result.add(
+          ConvertedImage(
+            pageNumber: p,
+            bytes: outBytes,
+            format: actualExt,
+            fileName: 'page_$pageLabel.$actualExt',
+          ),
+        );
+
+        count++;
+        onProgress?.call(count / targetPages.length);
+      }
+
+      return result;
+    } finally {
+      await doc.close();
+    }
   }
 
   /// Converts a collection of images into a multi-page PDF document.

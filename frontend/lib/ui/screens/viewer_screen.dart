@@ -1,4 +1,3 @@
-import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -19,6 +18,7 @@ import '../widgets/annotation_ribbon/annotation_ribbon.dart';
 import '../widgets/canvas/pdf_canvas_view.dart';
 import '../widgets/sidebar/navigation_sidebar.dart';
 import '../widgets/toolbar/main_toolbar.dart';
+import '../widgets/tools/tool_common.dart';
 import 'welcome_screen.dart';
 
 class ViewerScreen extends ConsumerStatefulWidget {
@@ -142,8 +142,13 @@ class _ViewerScreenState extends ConsumerState<ViewerScreen> {
           OpenFileIntent: CallbackAction<OpenFileIntent>(
             onInvoke: (_) async {
               final picked = await FileService.pickPdfFileWithData();
-              if (picked != null) {
-                await ref.read(documentProvider.notifier).openPickedPdf(picked);
+              if (picked != null && context.mounted) {
+                await openPdfInViewer(
+                  context,
+                  ref,
+                  picked: picked,
+                  switchToViewerTab: false,
+                );
               }
               return null;
             },
@@ -367,36 +372,13 @@ class _ViewerScreenState extends ConsumerState<ViewerScreen> {
     if (docState.currentBytes == null) return;
 
     try {
-      final exportedBytes = await PdfExportService.exportAnnotatedPdf(
-        originalBytes: docState.currentBytes!,
-        annotations: annotations,
-      );
-
-      final docTitle = docState.metadata.title.isNotEmpty
-          ? docState.metadata.title
-          : 'document.pdf';
-
-      if (!kIsWeb &&
-          docState.currentPath != null &&
-          docState.currentPath!.isNotEmpty) {
-        await PdfExportService.saveToDisk(exportedBytes, docState.currentPath!);
-        if (context.mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text('Document saved to ${docState.currentPath}'),
-            ),
-          );
-        }
-      } else {
-        final savedPath = await FileService.savePdfFile(
-          fileName: docTitle.endsWith('.pdf') ? docTitle : '$docTitle.pdf',
-          bytes: exportedBytes,
+      final savedPath = await ref
+          .read(documentProvider.notifier)
+          .saveCurrentDocument(annotations: annotations);
+      if (savedPath != null && context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Document saved to $savedPath')),
         );
-        if (savedPath != null && context.mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('Document saved to $savedPath')),
-          );
-        }
       }
     } catch (e) {
       if (context.mounted) {

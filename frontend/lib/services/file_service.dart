@@ -4,6 +4,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
 
 class PickedPdfFile {
   const PickedPdfFile({
@@ -187,9 +188,25 @@ class FileService {
     required String mimeType,
     String? dialogTitle,
   }) async {
-    final saveExtensions = [extension];
+    final normalizedExt = extension
+        .trim()
+        .replaceFirst(RegExp(r'^\.'), '')
+        .toLowerCase();
+    if (bytes.isEmpty) {
+      throw ArgumentError.value(
+        bytes.length,
+        'bytes',
+        'Cannot save an empty ${normalizedExt.toUpperCase()} file.',
+      );
+    }
+
+    final normalizedFileName = fileName.toLowerCase().endsWith('.$normalizedExt')
+        ? fileName
+        : '$fileName.$normalizedExt';
+    final saveExtensions = [normalizedExt];
+
     final uri = await FilePicker.saveFile(
-      fileName: fileName,
+      fileName: normalizedFileName,
       bytes: bytes,
       dialogTitle: dialogTitle ?? 'Save File',
       mimeType: mimeType,
@@ -198,7 +215,12 @@ class FileService {
       linuxOptions: LinuxOptions(saveExtensions: saveExtensions),
     );
 
-    if (uri == null) return kIsWeb ? fileName : null;
+    if (uri == null) return kIsWeb ? normalizedFileName : null;
+
+    if (uri.scheme == 'content') {
+      // Android SAF URIs are written directly by FilePicker.saveFile.
+      return uri.toString();
+    }
 
     String? path;
     try {
@@ -211,15 +233,177 @@ class FileService {
       path = uri.toString();
     }
 
-    if (!kIsWeb && path != null) {
-      try {
-        final f = File(path);
-        if (!await f.exists() || await f.length() == 0) {
-          await f.writeAsBytes(bytes);
-        }
-      } catch (_) {}
+    if (!kIsWeb && path != null && path.isNotEmpty) {
+      if (p.extension(path).isEmpty) {
+        path = '$path.$normalizedExt';
+      }
+      await writeVerifiedFile(bytes: bytes, targetPath: path);
     }
-    return path ?? (kIsWeb ? fileName : null);
+    return path ?? (kIsWeb ? normalizedFileName : null);
+  }
+
+  /// Writes [bytes] atomically (when safe) to [targetPath], flushes, and
+  /// verifies file existence and exact byte length.
+  static Future<File> writeVerifiedFile({
+    required Uint8List bytes,
+    required String targetPath,
+  }) async {
+    if (bytes.isEmpty) {
+      throw ArgumentError.value(
+        bytes.length,
+        'bytes',
+        'Cannot write an empty file to $targetPath',
+      );
+    }
+    final targetFile = File(targetPath);
+    await targetFile.parent.create(recursive: true);
+
+    final stamp = DateTime.now().microsecondsSinceEpoch;
+    final tempFile = File('$targetPath.$stamp.tmp');
+    try {
+      await tempFile.writeAsBytes(bytes, flush: true);
+      if (await targetFile.exists()) {
+        await targetFile.delete();
+      }
+      final moved = await tempFile.rename(targetPath);
+      final exists = await moved.exists();
+      final actualLen = exists ? await moved.length() : -1;
+      if (!exists || actualLen != bytes.length) {
+        throw FileSystemException(
+          'File verification failed after write (expected ${bytes.length} bytes, got $actualLen).',
+          targetPath,
+        );
+      }
+      return moved;
+    } catch (e) {
+      // Fall back to direct flushed write only if temp rename was blocked on the filesystem,
+      // while still rethrowing genuine permission or lock failures.
+      if (await tempFile.exists()) {
+        try {
+          await tempFile.delete();
+        } catch (_) {}
+      }
+      if (e is FileSystemException && e.message.contains('verification')) {
+        rethrow;
+      }
+      await targetFile.writeAsBytes(bytes, flush: true);
+      final exists = await targetFile.exists();
+      final actualLen = exists ? await targetFile.length() : -1;
+      if (!exists || actualLen != bytes.length) {
+        throw FileSystemException(
+          'Unable to verify saved file at $targetPath (expected ${bytes.length} bytes, got $actualLen).',
+          targetPath,
+        );
+      }
+      return targetFile;
+    }
+  }
+
+  /// Writes one or more converted images into [directory] and verifies every file.
+  static Future<List<String>> saveImagesToDirectory({
+    required List<({String fileName, Uint8List bytes})> images,
+    required Directory directory,
+  }) async {
+    if (images.isEmpty) {
+      throw ArgumentError('No images provided to save.');
+    }
+    await directory.create(recursive: true);
+    final savedPaths = <String>[];
+    for (final img in images) {
+      final safeName = p.basename(img.fileName);
+      final targetPath = p.join(directory.path, safeName);
+      final written = await writeVerifiedFile(
+        bytes: img.bytes,
+        targetPath: targetPath,
+      );
+      savedPaths.add(written.path);
+    }
+    return savedPaths;
+  }
+
+  /// Saves converted images cleanly on Web (single image or ZIP) and Native
+  /// (single save dialog, directory picker, or Downloads/Documents folder).
+  static Future<String?> saveConvertedImages({
+    required List<({String fileName, Uint8List bytes})> images,
+    required String formatExtension,
+    String folderPrefix = 'ReadNext_Images',
+    String? targetDirectory,
+    bool promptSingleSaveDialog = true,
+  }) async {
+    if (images.isEmpty) {
+      throw ArgumentError('No images to export.');
+    }
+    final ext = formatExtension.trim().toLowerCase() == 'jpg' ? 'jpg' : 'png';
+    final mime = ext == 'jpg' ? 'image/jpeg' : 'image/png';
+
+    if (kIsWeb) {
+      if (images.length == 1) {
+        return saveExportFile(
+          fileName: images.first.fileName,
+          bytes: images.first.bytes,
+          extension: ext,
+          mimeType: mime,
+          dialogTitle: 'Download Page Image',
+        );
+      }
+      return saveZipArchive(
+        zipFileName:
+            '${folderPrefix}_${DateTime.now().millisecondsSinceEpoch}.zip',
+        entries: [
+          for (final img in images) (name: img.fileName, bytes: img.bytes),
+        ],
+        dialogTitle: 'Download Page Images (.zip)',
+      );
+    }
+
+    if (targetDirectory != null && targetDirectory.trim().isNotEmpty) {
+      final dir = Directory(targetDirectory);
+      await saveImagesToDirectory(images: images, directory: dir);
+      return dir.path;
+    }
+
+    if (images.length == 1 && promptSingleSaveDialog) {
+      return saveExportFile(
+        fileName: images.first.fileName,
+        bytes: images.first.bytes,
+        extension: ext,
+        mimeType: mime,
+        dialogTitle: 'Save Page Image',
+      );
+    }
+
+    String? chosenRoot;
+    try {
+      final pickedDir = await FilePicker.pickDirectory(
+        dialogTitle: 'Choose folder to save ${images.length} images',
+      );
+      if (pickedDir == null) {
+        return null;
+      }
+      chosenRoot = pickedDir.scheme == 'file'
+          ? pickedDir.toFilePath()
+          : pickedDir.path;
+    } on MissingPluginException {
+      chosenRoot = null;
+    } on UnimplementedError {
+      chosenRoot = null;
+    }
+
+    if (chosenRoot == null || chosenRoot.isEmpty) {
+      final fallbackDir =
+          await getDownloadsDirectory() ??
+          await getApplicationDocumentsDirectory();
+      chosenRoot = fallbackDir.path;
+    }
+
+    final exportDir = Directory(
+      p.join(
+        chosenRoot,
+        '${folderPrefix}_${DateTime.now().millisecondsSinceEpoch}',
+      ),
+    );
+    await saveImagesToDirectory(images: images, directory: exportDir);
+    return exportDir.path;
   }
 
   static Future<void> openFileOrFolder(String filePath) async {

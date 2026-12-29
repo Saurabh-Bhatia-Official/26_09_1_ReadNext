@@ -2,11 +2,15 @@ import 'dart:typed_data';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../data/database/app_database.dart';
+import '../../data/models/annotation_model.dart';
 import '../../data/models/pdf_document_meta.dart';
 import '../../data/models/recent_document.dart';
+import '../../services/activity_log_service.dart';
 import '../../services/file_service.dart';
 import '../../services/library_service.dart';
 import '../../services/pdf/i_pdf_engine.dart';
+import '../../services/pdf/pdf_export_service.dart';
+import '../../services/pdf/pdf_security_service.dart';
 import '../../services/pdf/pdfx_engine_impl.dart';
 import 'library_provider.dart';
 import 'navigation_provider.dart';
@@ -81,6 +85,13 @@ class DocumentNotifier extends Notifier<DocumentState> {
     );
   }
 
+  static bool isPasswordError(Object error) {
+    final msg = error.toString().toLowerCase();
+    return msg.contains('password') ||
+        msg.contains('encrypted') ||
+        msg.contains('security');
+  }
+
   Future<int> _resolveSavedPage(String? path, String? docId, int totalPages) async {
     int savedPage = 1;
     try {
@@ -147,10 +158,15 @@ class DocumentNotifier extends Notifier<DocumentState> {
             );
       }
     } catch (e) {
+      final pwRequired = isPasswordError(e);
       state = state.copyWith(
         isLoading: false,
-        error: 'Failed to open document: $e',
+        isPasswordProtected: pwRequired,
+        error: pwRequired
+            ? 'Password required to open this PDF.'
+            : 'Failed to open document: $e',
       );
+      if (pwRequired) rethrow;
     }
   }
 
@@ -222,10 +238,15 @@ class DocumentNotifier extends Notifier<DocumentState> {
             totalPages: meta.pageCount,
           );
     } catch (e) {
+      final pwRequired = isPasswordError(e);
       state = state.copyWith(
         isLoading: false,
-        error: 'Failed to open document: $e',
+        isPasswordProtected: pwRequired,
+        error: pwRequired
+            ? 'Password required to open "${item.title}".'
+            : 'Failed to open document: $e',
       );
+      if (pwRequired) rethrow;
     }
   }
 
@@ -274,11 +295,97 @@ class DocumentNotifier extends Notifier<DocumentState> {
       ref.read(navigationProvider.notifier).setTotalPages(meta.pageCount);
       ref.read(navigationProvider.notifier).setPage(restoredPage);
     } catch (e) {
+      final pwRequired = isPasswordError(e) ||
+          PdfSecurityService.inspectPermissions(bytes).requiresPasswordToOpen;
       state = state.copyWith(
         isLoading: false,
-        error: 'Failed to open document: $e',
+        isPasswordProtected: pwRequired,
+        error: pwRequired
+            ? 'Password required to open "${name ?? 'PDF'}".'
+            : 'Failed to open document: $e',
       );
+      if (pwRequired) rethrow;
     }
+  }
+
+  /// Exports and atomically saves the open PDF (in-place or Save As) and
+  /// refreshes state/recent history. Returns the saved path or null if cancelled.
+  Future<String?> saveCurrentDocument({
+    required List<AnnotationModel> annotations,
+    bool saveAs = false,
+  }) async {
+    final currentBytes = state.currentBytes;
+    if (currentBytes == null || currentBytes.isEmpty) {
+      throw StateError('No active PDF document is open to save.');
+    }
+
+    final exportedBytes = await PdfExportService.exportAnnotatedPdf(
+      originalBytes: currentBytes,
+      annotations: annotations,
+    );
+
+    final baseTitle = state.metadata.title.isNotEmpty
+        ? state.metadata.title
+        : 'document.pdf';
+    final fileName = baseTitle.toLowerCase().endsWith('.pdf')
+        ? baseTitle
+        : '$baseTitle.pdf';
+
+    String? savedPath;
+    if (!kIsWeb &&
+        !saveAs &&
+        state.currentPath != null &&
+        state.currentPath!.isNotEmpty) {
+      await PdfExportService.saveToDisk(exportedBytes, state.currentPath!);
+      savedPath = state.currentPath!;
+    } else {
+      savedPath = await FileService.savePdfFile(
+        fileName: fileName,
+        bytes: exportedBytes,
+        dialogTitle: saveAs ? 'Save PDF As' : 'Save PDF Document',
+      );
+      if (savedPath == null) return null;
+    }
+
+    final isLocalPath = !kIsWeb && !savedPath.startsWith('content://');
+    final nextTitle = isLocalPath
+        ? FileService.getFileName(savedPath)
+        : state.metadata.title;
+    final nextMeta = state.metadata.copyWith(
+      title: nextTitle,
+      filePath: isLocalPath ? savedPath : state.metadata.filePath,
+      fileSize: exportedBytes.length,
+      modificationDate: DateTime.now(),
+    );
+
+    state = state.copyWith(
+      currentBytes: exportedBytes,
+      currentPath: isLocalPath ? savedPath : state.currentPath,
+      metadata: nextMeta,
+    );
+
+    try {
+      await ActivityLogService.add(
+        operation: saveAs ? 'Save PDF As' : 'Save PDF',
+        title: 'Saved $nextTitle',
+        detail: '${exportedBytes.length} bytes',
+        outputPath: savedPath,
+      );
+      await AppDatabase.instance.upsertRecentDocument(
+        RecentDocument(
+          id: state.documentId ?? savedPath,
+          path: isLocalPath ? savedPath : (state.currentPath ?? 'mem://$nextTitle'),
+          title: nextTitle,
+          pageCount: nextMeta.pageCount,
+          lastPage: ref.read(navigationProvider).currentPage,
+          fileSize: exportedBytes.length,
+          lastOpened: DateTime.now(),
+        ),
+      );
+      await ref.read(settingsProvider.notifier).refreshRecentDocuments();
+    } catch (_) {}
+
+    return savedPath;
   }
 
   Future<void> openSample() async {

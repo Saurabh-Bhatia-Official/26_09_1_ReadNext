@@ -7,6 +7,7 @@ import '../../../services/file_service.dart';
 import '../../../state/document_provider.dart';
 import '../../../state/settings_provider.dart';
 import '../widgets/common/motion.dart';
+import '../widgets/tools/tool_common.dart';
 
 class WelcomeScreen extends ConsumerStatefulWidget {
   const WelcomeScreen({super.key});
@@ -237,10 +238,13 @@ class _WelcomeScreenState extends ConsumerState<WelcomeScreen> {
                                   onPressed: () async {
                                     final picked = await FileService
                                         .pickPdfFileWithData();
-                                    if (picked != null) {
-                                      await ref
-                                          .read(documentProvider.notifier)
-                                          .openPickedPdf(picked);
+                                    if (picked != null && context.mounted) {
+                                      await openPdfInViewer(
+                                        context,
+                                        ref,
+                                        picked: picked,
+                                        switchToViewerTab: false,
+                                      );
                                     }
                                   },
                                   icon: const Icon(Icons.folder_open, size: 18),
@@ -333,9 +337,13 @@ class _WelcomeScreenState extends ConsumerState<WelcomeScreen> {
                             clipBehavior: Clip.antiAlias,
                             child: InkWell(
                               onTap: () async {
-                                await ref
-                                    .read(documentProvider.notifier)
-                                    .openFile(doc.path);
+                                await openPdfInViewer(
+                                  context,
+                                  ref,
+                                  path: doc.path,
+                                  name: doc.title,
+                                  switchToViewerTab: false,
+                                );
                               },
                               child: Padding(
                                 padding: const EdgeInsets.symmetric(

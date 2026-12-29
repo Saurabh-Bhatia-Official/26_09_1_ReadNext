@@ -394,4 +394,50 @@ class PdfOperationsControllerTest {
                 .isInstanceOfSatisfying(ApiException.class, error ->
                         assertThat(error.getErrorCode()).isEqualTo("UNSUPPORTED_OCR_LANGUAGE"));
     }
+
+    @Test
+    void protectAndUnlockValidatePasswordsAndPermissionsStrictly() throws Exception {
+        byte[] sample = createMultiPagePdf("Page One Secret", "Page Two Secret");
+
+        // Owner-only restrictions (openable without user password, print/copy disallowed)
+        byte[] ownerRestricted = pdfService.protectWithPasswordAndPermissions(
+                sample, "ownerSecret", "", false, false, false
+        );
+        try (PDDocument probe = Loader.loadPDF(ownerRestricted)) {
+            assertThat(probe.isEncrypted()).isTrue();
+            assertThat(probe.getCurrentAccessPermission().canPrint()).isFalse();
+            assertThat(probe.getCurrentAccessPermission().canExtractContent()).isFalse();
+            assertThat(probe.getCurrentAccessPermission().canModify()).isFalse();
+        }
+
+        // Wrong password and blank password must NOT unlock
+        assertThatThrownBy(() -> pdfService.unlock(ownerRestricted, ""))
+                .isInstanceOfSatisfying(ApiException.class, e ->
+                        assertThat(e.getErrorCode()).isEqualTo("PASSWORD_REQUIRED"));
+        assertThatThrownBy(() -> pdfService.unlock(ownerRestricted, "wrongPassword"))
+                .isInstanceOf(ApiException.class);
+
+        // Correct owner password unlocks and preserves pages
+        byte[] unlocked = pdfService.unlock(ownerRestricted, "ownerSecret");
+        try (PDDocument dec = Loader.loadPDF(unlocked)) {
+            assertThat(dec.isEncrypted()).isFalse();
+            assertThat(dec.getNumberOfPages()).isEqualTo(2);
+        }
+
+        // Full user + owner password protection
+        byte[] userProtected = pdfService.protectWithPasswordAndPermissions(
+                sample, "owner99", "open99", true, false, false
+        );
+        assertThatThrownBy(() -> Loader.loadPDF(userProtected, "badPass"))
+                .isInstanceOf(Exception.class);
+        assertThatThrownBy(() -> pdfService.unlock(userProtected, "badPass"))
+                .isInstanceOfSatisfying(ApiException.class, e ->
+                        assertThat(e.getErrorCode()).isEqualTo("UNLOCK_FAILED"));
+
+        byte[] unlockedByOwner = pdfService.unlock(userProtected, "owner99");
+        try (PDDocument dec = Loader.loadPDF(unlockedByOwner)) {
+            assertThat(dec.isEncrypted()).isFalse();
+            assertThat(dec.getNumberOfPages()).isEqualTo(2);
+        }
+    }
 }

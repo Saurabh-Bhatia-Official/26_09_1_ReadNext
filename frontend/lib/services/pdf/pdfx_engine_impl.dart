@@ -1,4 +1,6 @@
+import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:typed_data';
 import 'package:material_ui/material_ui.dart';
 import 'package:pdfx/pdfx.dart' as pfx;
@@ -31,15 +33,38 @@ class PdfxEngineImpl implements IPdfEngine {
   @override
   PdfDocumentMeta get metadata => _metadata;
 
+  static void _validatePdfBytes(Uint8List bytes, [String? path]) {
+    if (bytes.isEmpty) {
+      throw FormatException(
+        path != null ? 'PDF file is empty: $path' : 'PDF data is empty.',
+      );
+    }
+    final limit = math.min(bytes.length, 1024);
+    final header = latin1.decode(bytes.sublist(0, limit), allowInvalid: true);
+    if (!header.contains('%PDF-')) {
+      throw FormatException(
+        path != null
+            ? 'Selected file is not a valid PDF document: $path'
+            : 'Selected data is not a valid PDF document.',
+      );
+    }
+  }
+
   @override
   Future<void> openFile(String path, {String? password}) async {
     await close();
     final file = File(path);
+    if (!await file.exists()) {
+      throw FileSystemException('PDF file does not exist.', path);
+    }
     final bytes = await file.readAsBytes();
+    _validatePdfBytes(bytes, path);
     _currentPath = path;
     _currentBytes = bytes;
 
-    _document = await pfx.PdfDocument.openFile(path, password: password);
+    // Open from in-memory bytes so PDFium does not keep an OS lock on the
+    // disk file (required on Windows for in-place Save).
+    _document = await pfx.PdfDocument.openData(bytes, password: password);
 
     final fileName = path.split(Platform.pathSeparator).last;
     _metadata = PdfDocumentMeta(
@@ -56,6 +81,7 @@ class PdfxEngineImpl implements IPdfEngine {
   @override
   Future<void> openBytes(Uint8List bytes, {String? password, String? documentName}) async {
     await close();
+    _validatePdfBytes(bytes);
     _currentPath = null;
     _currentBytes = bytes;
 

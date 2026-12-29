@@ -1,34 +1,117 @@
-import 'dart:io';
+import 'dart:convert';
+import 'dart:math' as math;
 import 'dart:typed_data';
+import 'package:image/image.dart' as img_pkg;
 import 'package:pdf/pdf.dart' as pw_pdf;
 import 'package:pdf/widgets.dart' as pw;
 import 'package:pdfx/pdfx.dart' as pfx;
+import '../../core/services/pdf_text_extractor.dart';
 import '../../data/models/annotation_model.dart';
+import '../file_service.dart';
 
 class PdfExportService {
+  static void verifyPdfBytes(Uint8List bytes, {int? expectedMinPages}) {
+    if (bytes.length < 16) {
+      throw const FormatException('Generated PDF data is empty or truncated.');
+    }
+    final headLimit = math.min(bytes.length, 1024);
+    final header = latin1.decode(bytes.sublist(0, headLimit), allowInvalid: true);
+    if (!header.contains('%PDF-')) {
+      throw const FormatException('File does not contain a valid %PDF- header.');
+    }
+    if (expectedMinPages != null && expectedMinPages > 0) {
+      final parsed = PdfTextExtractor.parse(bytes);
+      if (parsed.pageCount > 0 && parsed.pageCount < expectedMinPages) {
+        throw StateError(
+          'Exported PDF page count mismatch (expected $expectedMinPages, got ${parsed.pageCount}).',
+        );
+      }
+    }
+  }
+
   static Future<Uint8List> exportAnnotatedPdf({
     required Uint8List originalBytes,
     required List<AnnotationModel> annotations,
+    String? password,
   }) async {
-    final pdfDocument = await pfx.PdfDocument.openData(originalBytes);
-    final totalPages = pdfDocument.pagesCount;
-    final pwDoc = pw.Document();
+    verifyPdfBytes(originalBytes);
 
-    for (int pageNum = 1; pageNum <= totalPages; pageNum++) {
-      final page = await pdfDocument.getPage(pageNum);
-      // High-res rendering for print & export quality
-      final pageImage = await page.render(
-        width: page.width * 2.0,
-        height: page.height * 2.0,
-        format: pfx.PdfPageImageFormat.png,
-      );
-      await page.close();
+    // When no vector/canvas annotations are present, preserve the original
+    // PDF structure cleanly without lossy re-rasterization.
+    if (annotations.isEmpty) {
+      return Uint8List.fromList(originalBytes);
+    }
 
-      final pageAnnotations = annotations.where((a) => a.pageNumber == pageNum).toList();
+    final pdfDocument = await pfx.PdfDocument.openData(
+      originalBytes,
+      password: password,
+    );
+    try {
+      final totalPages = pdfDocument.pagesCount;
+      if (totalPages < 1) {
+        throw const FormatException('PDF document contains no pages to export.');
+      }
 
-      if (pageImage != null) {
-        final imageMemory = pw.MemoryImage(pageImage.bytes);
-        final format = pw_pdf.PdfPageFormat(page.width, page.height);
+      final renderScale = totalPages > 20 ? 1.5 : 2.0;
+      final pwDoc = pw.Document();
+
+      for (int pageNum = 1; pageNum <= totalPages; pageNum++) {
+        final page = await pdfDocument.getPage(pageNum);
+        final double pageWidth;
+        final double pageHeight;
+        pfx.PdfPageImage? pageImage;
+        try {
+          pageWidth = page.width;
+          pageHeight = page.height;
+          if (!pageWidth.isFinite ||
+              !pageHeight.isFinite ||
+              pageWidth <= 0 ||
+              pageHeight <= 0) {
+            throw StateError('Page $pageNum has invalid dimensions.');
+          }
+          double targetW = pageWidth * renderScale;
+          double targetH = pageHeight * renderScale;
+          const maxDim = 2400.0;
+          if (targetW > maxDim || targetH > maxDim) {
+            final ratio = targetW > targetH
+                ? maxDim / targetW
+                : maxDim / targetH;
+            targetW *= ratio;
+            targetH *= ratio;
+          }
+          targetW = targetW.clamp(64.0, maxDim).toDouble();
+          targetH = targetH.clamp(64.0, maxDim).toDouble();
+
+          pageImage = await page.render(
+            width: targetW,
+            height: targetH,
+            format: pfx.PdfPageImageFormat.png,
+            backgroundColor: '#FFFFFF',
+          );
+        } finally {
+          await page.close();
+        }
+
+        if (pageImage == null || pageImage.bytes.isEmpty) {
+          throw StateError('Failed to render page $pageNum for PDF export.');
+        }
+
+        Uint8List embeddedBytes = pageImage.bytes;
+        final decoded = img_pkg.decodePng(pageImage.bytes);
+        if (decoded != null) {
+          final jpgBytes = Uint8List.fromList(
+            img_pkg.encodeJpg(decoded, quality: 88),
+          );
+          if (jpgBytes.isNotEmpty) {
+            embeddedBytes = jpgBytes;
+          }
+        }
+
+        final pageAnnotations = annotations
+            .where((a) => a.pageNumber == pageNum)
+            .toList();
+        final imageMemory = pw.MemoryImage(embeddedBytes);
+        final format = pw_pdf.PdfPageFormat(pageWidth, pageHeight);
 
         pwDoc.addPage(
           pw.Page(
@@ -41,34 +124,53 @@ class PdfExportService {
                     ignoreMargins: true,
                     child: pw.Image(imageMemory, fit: pw.BoxFit.fill),
                   ),
-                  // Render overlay annotations
-                  ...pageAnnotations.map((anno) {
-                    return _buildAnnotationWidget(anno, page.width, page.height);
-                  }),
+                  ...pageAnnotations.map(
+                    (anno) => _buildAnnotationWidget(anno, pageWidth, pageHeight),
+                  ),
                 ],
               );
             },
           ),
         );
       }
-    }
 
-    await pdfDocument.close();
-    return await pwDoc.save();
+      final savedBytes = Uint8List.fromList(await pwDoc.save());
+      verifyPdfBytes(savedBytes, expectedMinPages: totalPages);
+      return savedBytes;
+    } finally {
+      await pdfDocument.close();
+    }
+  }
+
+  static ({double left, double top, double width, double height, double right, double bottom})
+  _normalizeRect(AnnotationModel anno, double pageWidth, double pageHeight) {
+    final l = math.min(anno.rect.left, anno.rect.right).clamp(0.0, pageWidth);
+    final r = math.max(anno.rect.left, anno.rect.right).clamp(0.0, pageWidth);
+    final t = math.min(anno.rect.top, anno.rect.bottom).clamp(0.0, pageHeight);
+    final b = math.max(anno.rect.top, anno.rect.bottom).clamp(0.0, pageHeight);
+    return (
+      left: l.toDouble(),
+      top: t.toDouble(),
+      width: (r - l).clamp(4.0, pageWidth).toDouble(),
+      height: (b - t).clamp(4.0, pageHeight).toDouble(),
+      right: r.toDouble(),
+      bottom: b.toDouble(),
+    );
   }
 
   static pw.Widget _buildAnnotationWidget(AnnotationModel anno, double pageWidth, double pageHeight) {
     final pdfColor = pw_pdf.PdfColor.fromInt(anno.color.toARGB32());
+    final box = _normalizeRect(anno, pageWidth, pageHeight);
     switch (anno.type) {
       case AnnotationType.highlight:
         return pw.Positioned(
-          left: anno.rect.left,
-          top: anno.rect.top,
+          left: box.left,
+          top: box.top,
           child: pw.Opacity(
             opacity: anno.opacity.clamp(0.15, 0.85),
             child: pw.Container(
-              width: anno.rect.width.abs().clamp(4.0, pageWidth),
-              height: anno.rect.height.abs().clamp(4.0, pageHeight),
+              width: box.width,
+              height: box.height,
               color: pdfColor,
             ),
           ),
@@ -76,10 +178,10 @@ class PdfExportService {
 
       case AnnotationType.underline:
         return pw.Positioned(
-          left: anno.rect.left,
-          top: anno.rect.bottom - anno.strokeWidth,
+          left: box.left,
+          top: (box.bottom - anno.strokeWidth).clamp(0.0, pageHeight),
           child: pw.Container(
-            width: anno.rect.width.abs().clamp(4.0, pageWidth),
+            width: box.width,
             height: anno.strokeWidth.clamp(1.0, 8.0),
             color: pdfColor,
           ),
@@ -87,10 +189,10 @@ class PdfExportService {
 
       case AnnotationType.strikethrough:
         return pw.Positioned(
-          left: anno.rect.left,
-          top: anno.rect.top + (anno.rect.height / 2),
+          left: box.left,
+          top: (box.top + (box.height / 2)).clamp(0.0, pageHeight),
           child: pw.Container(
-            width: anno.rect.width.abs().clamp(4.0, pageWidth),
+            width: box.width,
             height: anno.strokeWidth.clamp(1.0, 8.0),
             color: pdfColor,
           ),
@@ -228,7 +330,7 @@ class PdfExportService {
   }
 
   static Future<void> saveToDisk(Uint8List bytes, String targetPath) async {
-    final file = File(targetPath);
-    await file.writeAsBytes(bytes);
+    verifyPdfBytes(bytes);
+    await FileService.writeVerifiedFile(bytes: bytes, targetPath: targetPath);
   }
 }
